@@ -75,13 +75,49 @@ export const themeOptions: ThemeOptions = {
     MuiCssBaseline: {
       styleOverrides: {
         body: { backgroundColor: '#f6f8fb' },
+        // 细滚动条（A 档）：默认 15px 的滚动条在 1280 宽的表格页会吞掉一列的空间，
+        // 这里收窄到 6px。风险方向是"可用宽度变大"，但表格仍按 982 预算实测复核。
+        '*::-webkit-scrollbar': { width: 6, height: 6 },
+        '*::-webkit-scrollbar-thumb': {
+          backgroundColor: 'rgba(15, 23, 42, 0.2)',
+          borderRadius: 3,
+        },
+        '*::-webkit-scrollbar-track': { backgroundColor: 'transparent' },
+      },
+    },
+    // 表面层级（A 档）：灰底 #f6f8fb 上叠默认 elevation 阴影会发脏，
+    // 统一改成 0 阴影 + 1px divider 边框，靠边框而不是阴影分层。
+    MuiPaper: {
+      styleOverrides: {
+        root: { backgroundImage: 'none', borderRadius: 8, border: '1px solid rgba(15, 23, 42, 0.08)' },
+        elevation0: { border: '1px solid rgba(15, 23, 42, 0.08)' },
+      },
+    },
+    MuiCard: {
+      styleOverrides: {
+        root: { borderRadius: 10 },
       },
     },
     MuiButton: {
       defaultProps: { disableElevation: true },
       styleOverrides: {
-        root: { textTransform: 'none', borderRadius: 8, fontWeight: 600 },
+        root: {
+          textTransform: 'none', borderRadius: 8, fontWeight: 600,
+          '&:hover': {
+            backgroundColor: 'rgba(15, 23, 42, 0.04)',
+          },
+        },
         sizeSmall: { paddingTop: 4, paddingBottom: 4 },
+        containedPrimary: {
+          '&:hover': { backgroundColor: '#1d4ed8' },
+        },
+        outlined: {
+          borderColor: 'rgba(15, 23, 42, 0.08)',
+          '&:hover': {
+            borderColor: '#2563eb',
+            backgroundColor: 'rgba(37, 99, 235, 0.04)',
+          },
+        },
       },
     },
     MuiTextField: {
@@ -90,20 +126,80 @@ export const themeOptions: ThemeOptions = {
     MuiSelect: {
       defaultProps: { size: 'small' },
     },
+    MuiOutlinedInput: {
+      styleOverrides: {
+        notchedOutline: { borderColor: 'rgba(15, 23, 42, 0.16)' },
+        root: {
+          // hover/focus 边框色统一；宽度必须保持 1px，变 2px 会让控件高度跳 1px，
+          // 进而影响表格筛选行与卡片内的垂直对齐。
+          '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: 'rgba(15, 23, 42, 0.23)' },
+          '&.Mui-focused .MuiOutlinedInput-notchedOutline': { borderColor: '#2563eb' },
+        },
+      },
+    },
     MuiTableCell: {
       styleOverrides: {
+        // padding / fontSize / lineHeight 一个字都不动：ExecutionDetail 的 8 列明细表
+        // 在 1280 下按 982 预算排过，改密度会让那张表重新溢出（见 A 档验收）。
         root: { paddingTop: 8, paddingBottom: 8, borderColor: 'rgba(15, 23, 42, 0.06)' },
         head: { fontWeight: 600, backgroundColor: '#f8fafc' },
+      },
+    },
+    MuiTableRow: {
+      styleOverrides: {
+        root: {
+          '&:hover': { backgroundColor: 'rgba(37, 99, 235, 0.04)' },
+        },
       },
     },
     MuiChip: {
       styleOverrides: {
         root: { fontWeight: 600, borderRadius: 6 },
         sizeSmall: { height: 22, fontSize: '0.75rem' },
+        outlined: { borderWidth: 1, opacity: 0.85 },
       },
+    },
+    MuiSkeleton: {
+      styleOverrides: {
+        root: { borderRadius: 6 },
+      },
+      defaultProps: { animation: 'wave' },
     },
     MuiTooltip: {
       defaultProps: { arrow: true },
+      styleOverrides: {
+        tooltip: {
+          backgroundColor: '#0f172a',
+          borderRadius: 6,
+          fontSize: '0.75rem',
+          padding: '6px 8px',
+        },
+      },
+    },
+    MuiDialog: {
+      styleOverrides: {
+        paper: { borderRadius: 12 },
+      },
+    },
+    MuiDialogTitle: {
+      styleOverrides: {
+        root: { padding: '16px 20px 8px', fontSize: '1rem', fontWeight: 600 },
+      },
+    },
+    MuiDialogActions: {
+      styleOverrides: {
+        root: { borderTop: '1px solid rgba(15, 23, 42, 0.08)', padding: '12px 20px' },
+      },
+    },
+    MuiTab: {
+      styleOverrides: {
+        root: { fontSize: '0.875rem', minHeight: 40 },
+      },
+    },
+    MuiTabs: {
+      styleOverrides: {
+        indicator: { height: 2, borderRadius: 1 },
+      },
     },
   },
 };

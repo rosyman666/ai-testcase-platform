@@ -1,0 +1,42 @@
+# =============================================================================
+# 集成测试 profile（T13）
+#   · 只在环境变量开关打开、且 @ActiveProfiles("test") 时才会被加载
+#   · 连的是本机真实 MySQL 8（不是 H2）——时区与行锁语义必须用真库验证
+#     （H2 不支持 @@session.time_zone / UTC_TIMESTAMP(3)，且 SKIP LOCKED 语义不同，见 §11.1 D-18）
+#   · datasource / flyway 连接参数沿用 application.yml，从 .env 或环境变量注入，
+#     本文件只覆盖"测试专有"的差异项
+# =============================================================================
+spring:
+  datasource:
+    hikari:
+      # 设计 T13⑤(I)(b)：池压到 2~4。枚举 DataSource 逐条取连接时，
+      # 池太大无法暴露"连接被占满后再取会阻塞 30s"的问题，池太小则正常并发也会误超时。
+      # 取 3：一条留 JVM 侧 MP insert、一条留裸 JDBC 查询、一条留给后台 poll。
+      maximum-pool-size: 3
+      minimum-idle: 1
+      connection-timeout: 5000
+      idle-timeout: 30000
+      max-lifetime: 120000
+      pool-name: AiTestHikariPool-IT
+  flyway:
+    # 真库已由 dev profile 建好表；测试只验证不重建，避免测试跑完污染迁移历史。
+    # baseline-on-migrate / locations 沿用 application.yml。
+    enabled: true
+    validate-on-migrate: true
+
+# 测试一律用 mock provider，不依赖外网、不需要 API Key。
+# 注意：.env 里 AI_PROVIDER=openai-compatible 且 spring.config.import 的优先级高于本文件，
+# 因此真正的锁定在测试类上用 @SpringBootTest(properties = "ai.provider=mock") 完成，
+# 这里写一份是让 profile 语义自洽（单独激活 profile 时也不会误连外网）。
+ai:
+  provider: mock
+  api-key: ""
+  base-url: ""
+  fallback:
+    enabled: false
+
+# 时区护栏（TimezoneGuard）在测试启动时保持 INFO 可见，不能压到 WARN 以上。
+logging:
+  level:
+    root: INFO
+    com.aittest: INFO

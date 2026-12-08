@@ -1,0 +1,67 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "T13 冒烟测试 API",
+    "version": "1.0.0",
+    "description": "最小 OpenAPI 文档，用于全链路集成冒烟：上传→抽点→生成→评审→导出→导入→指标"
+  },
+  "paths": {
+    "/api/widgets": {
+      "get": {
+        "operationId": "listWidgets",
+        "summary": "查询组件列表",
+        "description": "返回全部组件；支持按名称过滤。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {"type": "array", "items": {"type": "string"}}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createWidget",
+        "summary": "新建组件",
+        "description": "按名称创建一个组件，名称不可为空。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {"name": {"type": "string"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "已创建"},
+          "400": {"description": "参数错误"}
+        }
+      }
+    },
+    "/api/widgets/{id}": {
+      "get": {
+        "operationId": "getWidget",
+        "summary": "查询单个组件",
+        "description": "按 ID 查询组件详情，不存在时返回 404。",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}
+        ],
+        "responses": {
+          "200": {"description": "成功"},
+          "404": {"description": "不存在"}
+        }
+      }
+    }
+  }
+}

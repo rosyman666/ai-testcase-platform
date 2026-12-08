@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.aittest.generated.GeneratedCase" tests="2" failures="1" errors="0" skipped="1" time="0.25">
+  <testcase classname="com.aittest.generated.GeneratedCase_001" name="case_1" time="0.1"/>
+  <testcase classname="com.aittest.generated.GeneratedCase_002" name="case_2" time="0.15">
+    <failure message="expected 200 but was 500" type="AssertionError">断言失败</failure>
+  </testcase>
+  <testcase classname="com.aittest.generated.GeneratedCase_003" name="case_3" time="0.0">
+    <skipped/>
+  </testcase>
+</testsuite>

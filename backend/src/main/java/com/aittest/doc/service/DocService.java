@@ -29,8 +29,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
@@ -118,6 +118,14 @@ public class DocService {
     private final AtomicBoolean storageLogged = new AtomicBoolean(false);
 
     /**
+     * 业务时钟（D-33）：落盘目录的 {@code docs/yyyyMMdd} 日期段按它算。
+     *
+     * <p>这是业务时间而不是系统时间——文件名里的日期要与库里的 {@code created_at} 同源，
+     * 否则跨天时刻上传的文件会落在"昨天"的目录里，而记录显示今天。</p>
+     */
+    private final Clock clock;
+
+    /**
      * 构造注入。
      *
      * @param docSourceMapper     文档 Mapper
@@ -127,6 +135,7 @@ public class DocService {
      * @param idGen                单号生成器
      * @param storageProperties   落盘目录配置
      * @param transactionManager  事务管理器（用于构造 {@link TransactionTemplate}）
+     * @param clock               业务时钟
      */
     public DocService(DocSourceMapper docSourceMapper,
             DocSectionMapper docSectionMapper,
@@ -134,7 +143,8 @@ public class DocService {
             ParserRegistry parserRegistry,
             IdGen idGen,
             StorageProperties storageProperties,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            Clock clock) {
         this.docSourceMapper = docSourceMapper;
         this.docSectionMapper = docSectionMapper;
         this.apiOperationMapper = apiOperationMapper;
@@ -142,6 +152,7 @@ public class DocService {
         this.idGen = idGen;
         this.storageProperties = storageProperties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.clock = clock;
     }
 
     /** 上传结果（控制器直接返回，字段与 §4.2 第 7 号端点的出参对齐）。 */
@@ -593,7 +604,7 @@ public class DocService {
     private String store(byte[] bytes, DocType docType) {
         try {
             Path baseDir = baseDir();
-            String day = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
+            String day = LocalDate.now(clock).format(DateTimeFormatter.BASIC_ISO_DATE);
             Path dir = baseDir.resolve(STORAGE_DOCS).resolve(day);
             Files.createDirectories(dir);
             if (storageLogged.compareAndSet(false, true)) {

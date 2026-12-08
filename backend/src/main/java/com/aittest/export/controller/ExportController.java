@@ -8,8 +8,8 @@ import com.aittest.export.service.CaseSnapshotBuilder;
 import com.aittest.export.service.ExcelExportService;
 import com.aittest.export.service.JUnitExportService;
 import com.aittest.export.service.JunitRefWriter;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import org.springframework.http.HttpHeaders;
@@ -57,16 +57,26 @@ public class ExportController {
     private final JunitRefWriter junitRefWriter;
     private final ExportProperties exportProperties;
 
+    /**
+     * 业务时钟（D-33）：导出文件名里的时间戳从这里取。
+     *
+     * <p>文件名时间戳是给人对账用的（用户会把下载的文件和台账里的导出时间对照），
+     * 必须与 {@code case_snapshot.exportedAt} 同源；冻结时钟后两者可以一起断言。</p>
+     */
+    private final Clock clock;
+
     public ExportController(CaseSnapshotBuilder snapshotBuilder,
                             ExcelExportService excelExportService,
                             JUnitExportService junitExportService,
                             JunitRefWriter junitRefWriter,
-                            ExportProperties exportProperties) {
+                            ExportProperties exportProperties,
+                            Clock clock) {
         this.snapshotBuilder = snapshotBuilder;
         this.excelExportService = excelExportService;
         this.junitExportService = junitExportService;
         this.junitRefWriter = junitRefWriter;
         this.exportProperties = exportProperties;
+        this.clock = clock;
     }
 
     /**
@@ -145,11 +155,11 @@ public class ExportController {
      * @param ext 扩展名
      * @return ASCII 安全的文件名
      */
-    private static String filename(String taskNo, String ext) {
+    private String filename(String taskNo, String ext) {
         String safeTaskNo = (taskNo == null || taskNo.isBlank())
                 ? "unknown"
                 : taskNo.replaceAll("[^A-Za-z0-9_-]", "_");
         String prefix = safeTaskNo.startsWith("T") ? safeTaskNo : "T" + safeTaskNo;
-        return prefix + "_" + LocalDateTime.now(ZoneOffset.UTC).format(STAMP) + "." + ext;
+        return prefix + "_" + LocalDateTime.now(clock).format(STAMP) + "." + ext;
     }
 }

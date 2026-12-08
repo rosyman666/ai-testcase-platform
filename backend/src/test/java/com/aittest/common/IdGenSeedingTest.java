@@ -4,8 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.aittest.config.IdGenSeederConfig;
+import java.time.Clock;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
@@ -47,6 +47,8 @@ class IdGenSeedingTest {
     private static final AtomicLong ID_SEQ = new AtomicLong(900000000000000000L);
 
     /** 裸 JDBC 句柄。 */
+    private static final Clock CLOCK = Clock.systemUTC();
+
     private static JdbcTemplate jdbc;
 
     /** 单号里的日期部分（UTC），与被测类同口径。 */
@@ -62,7 +64,10 @@ class IdGenSeedingTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(
                 url, user, System.getenv("IDGEN_DB_PASSWORD"));
         jdbc = new JdbcTemplate(ds);
-        day = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
+        // 与 IdGen 用同一个时钟实例：本类是连真库的 IT，断言的是"今天的单号"
+        //（day 参与拼 D{day}-000001），这里若冻结成某个历史日期，测试依然自洽但
+        // 就变成"造一批历史单号"，与生产日期切分逻辑脱钩了
+        day = LocalDate.now(CLOCK).format(DateTimeFormatter.BASIC_ISO_DATE);
         cleanUp();
     }
 
@@ -77,7 +82,7 @@ class IdGenSeedingTest {
 
     /** 造一个接了真实播种器的 IdGen，等价于 Spring 启动后的产物。 */
     private static IdGen newGen() {
-        IdGen gen = new IdGen();
+        IdGen gen = new IdGen(CLOCK);
         new IdGenSeederConfig(jdbc, gen).wireSeqSeeder();
         return gen;
     }
@@ -184,7 +189,7 @@ class IdGenSeedingTest {
     @Test
     @DisplayName("当日额度耗尽抛业务异常，不落 50000、不吐负数序号")
     void rejectsWhenQuotaExhausted() {
-        IdGen gen = new IdGen();
+        IdGen gen = new IdGen(CLOCK);
         gen.setSeqSeeder((prefix, d) -> Integer.MAX_VALUE);
 
         // 旧实现：MAX_VALUE + 1 溢出成负数，`seq > SEQ_MAX` 恒不成立，返回 D20261107--2147483648

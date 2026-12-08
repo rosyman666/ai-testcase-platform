@@ -23,7 +23,9 @@ import com.aittest.testpoint.mapper.TestPointMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import java.time.Instant;
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -32,6 +34,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 /**
@@ -81,6 +84,18 @@ class GenTaskQueryTest {
 
     @Mock
     private org.springframework.transaction.PlatformTransactionManager txManager;
+
+    /** 冻结的"现在"：2026-11-17T03:00Z。 */
+    private static final LocalDateTime FIXED_NOW = LocalDateTime.of(2026, 11, 17, 3, 0);
+
+    /**
+     * 业务时钟（D-33）：{@code @InjectMocks} 只注入 mock/spy，普通字段会被跳过、
+     * 构造器收到 null → 第一次 {@code LocalDateTime.now(clock)} 就 NPE；
+     * 而 {@code @Mock Clock} 也不可行（{@code now(clock)} 会调 {@code instant()}/{@code getZone()}，
+     * 裸 mock 返回 null 同样 NPE）。所以 spy 一个真实 {@code Clock.fixed} 实例。
+     */
+    @Spy
+    private Clock clock = Clock.fixed(FIXED_NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
 
     @InjectMocks
     private GenTaskService service;

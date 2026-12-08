@@ -21,8 +21,11 @@ import com.aittest.generation.mapper.GenTaskItemMapper;
 import com.aittest.generation.mapper.GenTaskMapper;
 import com.aittest.generation.support.MybatisPlusLambdaCache;
 import com.aittest.testpoint.mapper.TestPointMapper;
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -30,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -85,6 +89,18 @@ class TaskCreateDeadlockRetryTest {
     @Mock
     private PlatformTransactionManager txManager;
 
+    /** 冻结的"现在"：2026-11-17T03:00Z。 */
+    private static final LocalDateTime FIXED_NOW = LocalDateTime.of(2026, 11, 17, 3, 0);
+
+    /**
+     * 业务时钟（D-33）：{@code @InjectMocks} 只注入 mock/spy，普通字段会被跳过、
+     * 构造器收到 null → 第一次 {@code LocalDateTime.now(clock)} 就 NPE；
+     * 而 {@code @Mock Clock} 也不可行（{@code now(clock)} 会调 {@code instant()}/{@code getZone()}，
+     * 裸 mock 返回 null 同样 NPE）。所以 spy 一个真实 {@code Clock.fixed} 实例。
+     */
+    @Spy
+    private Clock clock = Clock.fixed(FIXED_NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+
     @InjectMocks
     private GenTaskService service;
 
@@ -137,6 +153,33 @@ class TaskCreateDeadlockRetryTest {
         verify(genTaskMapper, never()).markTerminal(any(), any(), any(), any(), any());
         // 重试之间有退避（宽松阈值：50ms 起步，不断言精确值避免脆弱）
         assertThat(elapsedMs).isGreaterThanOrEqualTo(45L);
+    }
+
+    @Test
+    @DisplayName("重试不换时刻：逐次取时钟会走字，重试用同一个 now 才让两轮 item 的 next_run_at 相同")
+    void retryKeepsSameNowAcrossRounds() {
+        wireIdGenAndInsert();
+        when(genTaskItemMapper.insert(any(GenTaskItem.class)))
+                .thenThrow(new DeadlockLoserDataAccessException("Deadlock found", null))
+                .thenReturn(1);
+
+        // 让时钟"逐次走字"：若 insertItems 在重试时重新取时钟，两轮 item 的 next_run_at 必然不同。
+        // 冻结时钟做不到这一点——Clock.fixed 每次取都是同一个值，变异在语义上不可观测。
+        AtomicInteger ticks = new AtomicInteger();
+        doAnswer(inv -> FIXED_NOW.plusSeconds(ticks.getAndIncrement()).toInstant(ZoneOffset.UTC))
+                .when(clock).instant();
+
+        java.util.List<GenTaskItem> inserted = new java.util.ArrayList<>();
+        org.mockito.ArgumentCaptor<GenTaskItem> cap =
+                org.mockito.ArgumentCaptor.forClass(GenTaskItem.class);
+        createOneItemTask();
+
+        verify(genTaskItemMapper, times(2)).insert(cap.capture());
+        inserted.addAll(cap.getAllValues());
+        assertThat(inserted).hasSize(2);
+        // 两轮 item 必须是同一个时刻；若重试重新取时钟，第二轮会是 FIXED_NOW+1s 而红
+        assertThat(inserted.get(0).getNextRunAt()).isEqualTo(FIXED_NOW);
+        assertThat(inserted.get(1).getNextRunAt()).isEqualTo(FIXED_NOW);
     }
 
     @Test

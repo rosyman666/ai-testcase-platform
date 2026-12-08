@@ -5,8 +5,8 @@ import com.aittest.generation.domain.GenTask;
 import com.aittest.generation.domain.GenTaskItem;
 import com.aittest.generation.mapper.GenTaskMapper;
 import com.aittest.generation.service.TaskItemHandler.ItemOutcome;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,9 +54,19 @@ public class ProgressPublisher {
     /** taskId → 上次推送进度的时刻（纳秒），用于节流。 */
     private final Map<Long, Long> lastPushNanos = new ConcurrentHashMap<>();
 
-    public ProgressPublisher(GenTaskMapper genTaskMapper, SseEmitterRegistry sseEmitterRegistry) {
+    /**
+     * 业务时间来源（D-33）：任务收尾时的 {@code finished_at} 从这里取。
+     *
+     * <p>节流用的 {@code lastPushNanos} 仍然是 {@link System#nanoTime()} 的相对时长，
+     * 不走时钟（见 {@code config/ClockConfig} 的分类说明）。</p>
+     */
+    private final Clock clock;
+
+    public ProgressPublisher(GenTaskMapper genTaskMapper, SseEmitterRegistry sseEmitterRegistry,
+                             Clock clock) {
         this.genTaskMapper = genTaskMapper;
         this.sseEmitterRegistry = sseEmitterRegistry;
+        this.clock = clock;
     }
 
     /**
@@ -151,7 +161,7 @@ public class ProgressPublisher {
      * @param errorMsg  任务级错误说明（可空串，但不可 null）
      */
     public void finish(GenTask task, TaskStatus terminal, String errorCode, String errorMsg) {
-        LocalDateTime finishedAt = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime finishedAt = LocalDateTime.now(clock);
         task.setStatus(terminal.code());
         task.setFinishedAt(finishedAt);
 

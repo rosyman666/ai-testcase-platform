@@ -16,7 +16,11 @@ import com.aittest.metrics.service.MetricsService;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +41,16 @@ import org.mockito.junit.jupiter.MockitoExtension;
  */
 @ExtendWith(MockitoExtension.class)
 class MetricsServiceTest {
+
+    /**
+     * 冻结时钟（D-33）：2026-11-17T02:00Z = 东八区 11-17 10:00。
+     *
+     * <p>用 {@link Clock#fixed} 而不是 {@code Mockito.mock(Clock.class)}：
+     * {@code LocalDateTime.now(clock)} 会调 {@code clock.instant()} 与 {@code clock.getZone()}，
+     * 裸 mock 默认返回 null，直接 NPE——看起来像"实现写错了"，实际是测试桩没搭好。</p>
+     */
+    private static final Clock CLOCK =
+            Clock.fixed(Instant.parse("2026-11-17T02:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private MetricsMapper metricsMapper;
@@ -178,39 +192,55 @@ class MetricsServiceTest {
     @Test
     @DisplayName("from/to：默认近 7 天、固定 +8 偏移、左闭右开、to<from → 40001、格式错 → 40001")
     void timeWindowContract() {
-        MetricsQuery defaults = MetricsQuery.parse(null, null, null, null, null);
-        assertThat(defaults.getFrom()).isEqualTo(defaults.getTo().minusDays(6));
-        assertThat(defaults.getFromUtc())
-                .isEqualTo(defaults.getFrom().atStartOfDay().minusHours(8));
-        assertThat(defaults.getToUtcExclusive())
-                .isEqualTo(defaults.getTo().plusDays(1).atStartOfDay().minusHours(8));
+        // 固定时钟（D-33）：2026-11-17T02:00Z 在东八区是 11-17 10:00 → "今天" = 2026-11-17。
+        // 冻结之后默认窗口是**两个确定的日期**，可以断言等值；改之前只能断言
+        // "from = to - 6 天"，那种自相对断言对"今天整个算错了一天"完全不敏感。
+        MetricsQuery defaults = MetricsQuery.parse(null, null, null, null, null, CLOCK);
+        assertThat(defaults.getTo()).isEqualTo(LocalDate.of(2026, 11, 17));
+        assertThat(defaults.getFrom()).isEqualTo(LocalDate.of(2026, 11, 11));
+        assertThat(defaults.getFromUtc()).isEqualTo(LocalDateTime.of(2026, 11, 10, 16, 0));
+        assertThat(defaults.getToUtcExclusive()).isEqualTo(LocalDateTime.of(2026, 11, 17, 16, 0));
         assertThat(MetricsQuery.SHANGHAI_OFFSET_HOURS).isEqualTo(8);
 
         LocalDate from = LocalDate.of(2026, 11, 12);
-        MetricsQuery explicit = MetricsQuery.parse("2026-11-12", "2026-11-13", null, null, null);
+        MetricsQuery explicit = MetricsQuery.parse("2026-11-12", "2026-11-13", null, null, null, CLOCK);
         assertThat(explicit.getFrom()).isEqualTo(from);
         assertThat(explicit.getFromUtc()).isEqualTo(from.atStartOfDay().minusHours(8));
         assertThat(explicit.getToUtcExclusive())
                 .isEqualTo(LocalDate.of(2026, 11, 14).atStartOfDay().minusHours(8));
 
-        assertThat(catchCode(() -> MetricsQuery.parse("2026-11-13", "2026-11-12", null, null, null)))
+        assertThat(catchCode(() -> MetricsQuery.parse("2026-11-13", "2026-11-12", null, null, null, CLOCK)))
                 .isEqualTo(40001);
-        assertThat(catchCode(() -> MetricsQuery.parse("2026/11/12", null, null, null, null)))
+        assertThat(catchCode(() -> MetricsQuery.parse("2026/11/12", null, null, null, null, CLOCK)))
                 .isEqualTo(40001);
-        assertThat(catchCode(() -> MetricsQuery.parse(null, "abc", null, null, null)))
+        assertThat(catchCode(() -> MetricsQuery.parse(null, "abc", null, null, null, CLOCK)))
                 .isEqualTo(40001);
+    }
+
+    @Test
+    @DisplayName("默认窗口的\"今天\"按东八区算：UTC 16:00 起才跨日，不是按 UTC 日期")
+    void defaultWindowUsesShanghaiDateNotUtcDate() {
+        // 这两格是"今天算错一天"的唯一防线：若有人把 +8 偏移写丢（直接用 clock 的日期），
+        // 17:00Z 那一格会得到 11-16，而东八区已经是 11-17 —— 用户会看到"今天的数据不在窗口里"。
+        Clock justBefore = Clock.fixed(Instant.parse("2026-11-16T15:59:59Z"), ZoneOffset.UTC);
+        assertThat(MetricsQuery.parse(null, null, null, null, null, justBefore).getTo())
+                .isEqualTo(LocalDate.of(2026, 11, 16));
+
+        Clock justAfter = Clock.fixed(Instant.parse("2026-11-16T16:00:00Z"), ZoneOffset.UTC);
+        assertThat(MetricsQuery.parse(null, null, null, null, null, justAfter).getTo())
+                .isEqualTo(LocalDate.of(2026, 11, 17));
     }
 
     @Test
     @DisplayName("groupBy 白名单：本批只放行 day / task,day,model；template、category 不在白名单")
     void groupByWhiteList() {
-        assertThat(MetricsQuery.parse(null, null, null, null, "day")
+        assertThat(MetricsQuery.parse(null, null, null, null, "day", CLOCK)
                 .requireGroupBy("day")).isEqualTo("day");
-        assertThat(MetricsQuery.parse(null, null, null, null, "model")
+        assertThat(MetricsQuery.parse(null, null, null, null, "model", CLOCK)
                 .requireGroupBy("task,day,model")).isEqualTo("model");
-        assertThat(catchCode(() -> MetricsQuery.parse(null, null, null, null, "template")
+        assertThat(catchCode(() -> MetricsQuery.parse(null, null, null, null, "template", CLOCK)
                 .requireGroupBy("day"))).isEqualTo(40001);
-        assertThat(catchCode(() -> MetricsQuery.parse(null, null, null, null, "category")
+        assertThat(catchCode(() -> MetricsQuery.parse(null, null, null, null, "category", CLOCK)
                 .requireGroupBy("task,day,model"))).isEqualTo(40001);
     }
 
@@ -235,7 +265,7 @@ class MetricsServiceTest {
     // ------------------------------------------------------------------
 
     private static MetricsQuery defaultQuery() {
-        return MetricsQuery.parse(null, null, null, null, null);
+        return MetricsQuery.parse(null, null, null, null, null, CLOCK);
     }
 
     private static Map<String, Object> counts(long generated, long reviewed, long draft,

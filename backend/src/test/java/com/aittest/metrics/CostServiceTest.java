@@ -16,6 +16,9 @@ import com.aittest.metrics.dto.MetricsQuery;
 import com.aittest.metrics.mapper.MetricsMapper;
 import com.aittest.metrics.service.CostService;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +40,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
  */
 @ExtendWith(MockitoExtension.class)
 class CostServiceTest {
+
+    /** 冻结时钟（D-33）：默认近 7 天窗口因此是确定的两个日期。 */
+    private static final Clock CLOCK =
+            Clock.fixed(Instant.parse("2026-11-17T02:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private MetricsMapper metricsMapper;
@@ -186,7 +193,7 @@ class CostServiceTest {
     // ------------------------------------------------------------------
 
     private static MetricsQuery query(String groupBy) {
-        return MetricsQuery.parse(null, null, null, null, groupBy);
+        return MetricsQuery.parse(null, null, null, null, groupBy, CLOCK);
     }
 
     private static Map<String, Object> point(String key, String taskNo, long prompt,

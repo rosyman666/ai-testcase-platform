@@ -122,6 +122,8 @@ public class SseEmitterRegistry {
     public void heartbeat() {
         emitters.forEach((taskId, list) -> {
             if (!list.isEmpty()) {
+                // 心跳 ts 用系统时间（D-33 的分类里属于"实时性"）：它只用来让前端区分
+                // "连接还活着"，冻结时钟会让心跳时间戳冻住，前端反而会判成卡死。
                 send(taskId, "heartbeat", Map.of("ts", System.currentTimeMillis()));
             }
         });

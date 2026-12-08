@@ -9,8 +9,8 @@ import com.aittest.generation.mapper.GenTaskItemMapper;
 import com.aittest.generation.mapper.GenTaskMapper;
 import com.aittest.generation.service.TaskItemHandler.ItemOutcome;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -70,15 +70,26 @@ public class GenTaskWorker {
 
     private final Map<String, TaskItemHandler> handlers;
 
+    /**
+     * 业务时间来源（D-33）：{@code next_run_at} 与四处 {@code finished_at} 都从这里取。
+     *
+     * <p>退避时间的断言因此可以写成等值：注入 {@code Clock.fixed(T)} 之后，
+     * {@code next_run_at} 必然等于 {@code T + 2^attempts 秒}，不必再写成
+     * "在 T 之后、T+10s 之前"这种对"写早了一毫秒"和"写成了另一个字段"都不敏感的区间。</p>
+     */
+    private final Clock clock;
+
     public GenTaskWorker(GenTaskMapper genTaskMapper,
                          GenTaskItemMapper genTaskItemMapper,
                          GenTaskService genTaskService,
                          ProgressPublisher progressPublisher,
-                         List<TaskItemHandler> handlerList) {
+                         List<TaskItemHandler> handlerList,
+                         Clock clock) {
         this.genTaskMapper = genTaskMapper;
         this.genTaskItemMapper = genTaskItemMapper;
         this.genTaskService = genTaskService;
         this.progressPublisher = progressPublisher;
+        this.clock = clock;
         this.handlers = new java.util.HashMap<>();
         for (TaskItemHandler h : handlerList) {
             TaskItemHandler prev = this.handlers.put(h.scene().code(), h);
@@ -186,7 +197,7 @@ public class GenTaskWorker {
             return failPermanentlyWithOutcome(task, item, outcome, attempts);
         }
         // 退避后重试：退回 PENDING 并后移 next_run_at，**不 sleep**，也不是 item 终态
-        LocalDateTime nextRunAt = LocalDateTime.now(ZoneOffset.UTC)
+        LocalDateTime nextRunAt = LocalDateTime.now(clock)
                 .plusSeconds(backoffSeconds(attempts));
         genTaskItemMapper.rescheduleForRetry(item.getId(), attempts, nextRunAt,
                 safeErrorCode(outcome.errorCode()), safeErrorMsg(outcome.errorMsg()));
@@ -213,7 +224,7 @@ public class GenTaskWorker {
                 .set(GenTaskItem::getCompletionTokens, outcome.completionTokens())
                 .set(GenTaskItem::getCostMicro, outcome.costMicro())
                 .set(GenTaskItem::getLatencyMs, outcome.latencyMs())
-                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(ZoneOffset.UTC))
+                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(clock))
                 .set(GenTaskItem::getErrorCode, "")
                 .set(GenTaskItem::getErrorMsg, ""));
         if (rows == 0) {
@@ -243,7 +254,7 @@ public class GenTaskWorker {
                 .set(GenTaskItem::getLatencyMs, outcome.latencyMs())
                 .set(GenTaskItem::getErrorCode, errorCode)
                 .set(GenTaskItem::getErrorMsg, errorMsg)
-                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(ZoneOffset.UTC)));
+                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(clock)));
         if (rows == 0) {
             log.warn("[TASK] 失败记账未命中 RUNNING item（可能已被取消）itemId={} taskNo={}",
                     item.getId(), task.getTaskNo());
@@ -269,7 +280,7 @@ public class GenTaskWorker {
                 .set(GenTaskItem::getAttempts, attempts)
                 .set(GenTaskItem::getErrorCode, safeErrorCode(errorCode))
                 .set(GenTaskItem::getErrorMsg, safeErrorMsg(errorMsg))
-                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(ZoneOffset.UTC)));
+                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(clock)));
         if (rows == 0) {
             return false;
         }
@@ -288,7 +299,7 @@ public class GenTaskWorker {
                 .eq(GenTaskItem::getId, item.getId())
                 .eq(GenTaskItem::getStatus, "RUNNING")
                 .set(GenTaskItem::getStatus, "SKIPPED")
-                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(ZoneOffset.UTC)));
+                .set(GenTaskItem::getFinishedAt, LocalDateTime.now(clock)));
         if (rows == 0) {
             return false;
         }
@@ -360,7 +371,7 @@ public class GenTaskWorker {
                 : "";
         String errorMsg = failed > 0 ? ("有 " + failed + " 条子项失败") : "";
         int won = genTaskMapper.markTerminal(task.getId(), terminal.code(),
-                errorCode, errorMsg, LocalDateTime.now(ZoneOffset.UTC));
+                errorCode, errorMsg, LocalDateTime.now(clock));
         if (won <= 0) {
             // 没抢到收尾权：任务可能已被用户取消或已被别的 worker 收尾。
             // 这里绝对不能调 onTaskFinalize —— 取消了就没有"本轮产出全集"可用。

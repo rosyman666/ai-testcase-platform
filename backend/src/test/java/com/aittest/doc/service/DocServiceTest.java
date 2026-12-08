@@ -17,6 +17,7 @@ import com.aittest.doc.service.parser.ParserRegistry;
 import com.aittest.generation.support.MybatisPlusLambdaCache;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import java.time.Clock;
 import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -99,7 +100,7 @@ class DocServiceTest {
     @BeforeEach
     void setUp() {
         service = new DocService(docSourceMapper, docSectionMapper, apiOperationMapper,
-                parserRegistry, idGen, storageProperties, transactionManager);
+                parserRegistry, idGen, storageProperties, transactionManager, Clock.systemUTC());
     }
 
     @Test

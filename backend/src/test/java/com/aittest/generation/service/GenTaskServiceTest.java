@@ -31,7 +31,9 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
 import java.io.Serializable;
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -50,6 +52,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 /**
@@ -94,6 +97,24 @@ class GenTaskServiceTest {
      */
     @Mock
     private org.springframework.transaction.PlatformTransactionManager txManager;
+
+    /** 冻结的"现在"：2026-11-17T03:00Z。 */
+    private static final LocalDateTime FIXED_NOW = LocalDateTime.of(2026, 11, 17, 3, 0);
+
+    /**
+     * 业务时钟（D-33），用 {@code @Spy} 承载一个真实实例。
+     *
+     * <p><b>为什么不能写成普通字段</b>：{@code @InjectMocks} 只注入 mock/spy，
+     * 一个 {@code private Clock clock = Clock.fixed(...)} 的普通字段不会被塞进构造器，
+     * Mockito 会给构造器参数传 {@code null} → 第一次 {@code LocalDateTime.now(clock)} 就 NPE，
+     * 而堆栈指向被测代码，看起来像实现写错了。</p>
+     *
+     * <p><b>为什么不能写成 {@code @Mock}</b>：{@code LocalDateTime.now(clock)} 会调
+     * {@code clock.instant()} 与 {@code clock.getZone()}，裸 mock 两样都返回 null，同样 NPE。
+     * 所以必须 spy 一个<b>真实实例</b>（Mockito 5 默认 inline mock maker，可以 spy 最终类）。</p>
+     */
+    @Spy
+    private Clock clock = Clock.fixed(FIXED_NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
 
     @InjectMocks
     private GenTaskService service;

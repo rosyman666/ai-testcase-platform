@@ -23,6 +23,7 @@ import com.aittest.generation.support.MybatisPlusLambdaCache;
 import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -65,6 +66,20 @@ class GenTaskWorkerTest {
 
     private static final Long DOC_ID = 9001L;
 
+    /** 冻结的"现在"：2026-11-17T03:00Z。所有业务时间断言都对着它写等值。 */
+    private static final LocalDateTime FIXED_NOW = LocalDateTime.of(2026, 11, 17, 3, 0);
+
+    /**
+     * 冻结时钟（D-33）。
+     *
+     * <p>用真实的 {@link java.time.Clock#fixed} 实例而不是 {@code @Mock Clock}：
+     * {@code LocalDateTime.now(clock)} 内部会调 {@code clock.instant()} 和 {@code clock.getZone()}，
+     * 裸 mock 两样都返回 null，直接 NPE。那种 NPE 看起来像"实现写错了"，其实是桩没搭好，
+     * 排查方向会被带偏。</p>
+     */
+    private static final Clock CLOCK =
+            Clock.fixed(FIXED_NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+
     @Mock
     private GenTaskMapper genTaskMapper;
 
@@ -93,7 +108,7 @@ class GenTaskWorkerTest {
         // scene() 在构造函数里被读取，每个用例都会用到，放这里是安全的
         when(handler.scene()).thenReturn(TaskScene.TESTPOINT_EXTRACT);
         worker = new GenTaskWorker(genTaskMapper, genTaskItemMapper, genTaskService,
-                progressPublisher, List.of(handler));
+                progressPublisher, List.of(handler), CLOCK);
 
         // 个别用例会覆盖这两个 stub（终态任务 / attempts=2），因此用 lenient 避免
         // "已 stub 但未使用" 的 UnnecessaryStubbingException 掩盖真正的断言失败
@@ -303,15 +318,16 @@ class GenTaskWorkerTest {
     void failureReschedulesWithBackoff() throws Exception {
         when(handler.execute(any(GenTask.class), any(GenTaskItem.class)))
                 .thenReturn(ItemOutcome.failed("E_LLM_UPSTREAM", "模型超时", 10));
-        LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
 
         worker.run(ITEM_ID);
 
         ArgumentCaptor<LocalDateTime> nextRun = ArgumentCaptor.forClass(LocalDateTime.class);
         verify(genTaskItemMapper).rescheduleForRetry(eq(ITEM_ID), eq(1), nextRun.capture(),
                 eq("E_LLM_UPSTREAM"), eq("模型超时"));
-        assertThat(nextRun.getValue()).isAfter(before);
-        assertThat(nextRun.getValue()).isBefore(before.plusSeconds(60));
+        // D-33：注入 Clock.fixed 之后这里是**等值断言**，不再是"在 before 之后、before+60s 之前"。
+        // 区间断言对两种真实错误都不敏感：退避秒数写错（2 → 5）仍落在窗口里；
+        // 忘了叠加上一次退避基准（写成 now 而没 plusSeconds）也仍在窗口里。
+        assertThat(nextRun.getValue()).isEqualTo(FIXED_NOW.plusSeconds(2));
         verify(genTaskMapper, never()).markTerminal(any(), any(), any(), any(), any());
         verify(progressPublisher, never()).onItemDone(any(), any(), any());
     }

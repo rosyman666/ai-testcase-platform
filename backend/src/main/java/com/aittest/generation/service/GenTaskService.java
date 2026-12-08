@@ -21,8 +21,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -93,6 +93,15 @@ public class GenTaskService {
     private final ProgressPublisher progressPublisher;
 
     /**
+     * 业务时间来源（D-33）：{@code gen_task.deadline_at}、{@code started_at}、终态时刻、
+     * item 的 {@code next_run_at} 都从这里取。
+     *
+     * <p>不用 {@code LocalDateTime.now()}：那样测试只能写成"在某区间内"，
+     * 冻结时钟后可以断言等值（见 {@code config/ClockConfig}）。</p>
+     */
+    private final Clock clock;
+
+    /**
      * 子表批量插入的编程式事务模板（{@link #insertItems} 专用）。
      *
      * <p>用模板而不是 {@code @Transactional} 的原因见类注释：同类内 self-invocation
@@ -105,13 +114,15 @@ public class GenTaskService {
                           TestPointMapper testPointMapper,
                           IdGen idGen,
                           ProgressPublisher progressPublisher,
-                          PlatformTransactionManager txManager) {
+                          PlatformTransactionManager txManager,
+                          Clock clock) {
         this.genTaskMapper = genTaskMapper;
         this.genTaskItemMapper = genTaskItemMapper;
         this.testPointMapper = testPointMapper;
         this.idGen = idGen;
         this.progressPublisher = progressPublisher;
         this.itemTxTemplate = new TransactionTemplate(txManager);
+        this.clock = clock;
     }
 
     /**
@@ -136,11 +147,17 @@ public class GenTaskService {
             throw new BizException(ErrorCode.E_PARAM_INVALID, "任务没有可执行的子项");
         }
 
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        // 整个任务只在这里取一次时刻，往下传给任务行、终态兜底与全部 item：
+        // 任务行的 deadline_at / created_at、item 的 next_run_at 都是同一次取值的产物，
+        // 因此"deadline_at 恰好等于 created_at + 30 分钟"这类断言将来能写成等值而不是区间。
+        // 也避免 N 次取时钟带来的"同一批 item 时间各不相同"这种无法断言的噪声。
+        // 注意不能放进 insertItems 内部取：insertItemsWithDeadlockRetry 会重跑它，
+        // 每重试一次就换一个时刻，同一任务里就会出现两批不同时刻的 item。
+        LocalDateTime now = LocalDateTime.now(clock);
         GenTask task = idGen.generateWithRetry(IdGen.NoType.TASK,
                 taskNo -> insertTask(taskNo, scene, docId, provider, model, total, now));
         try {
-            insertItemsWithDeadlockRetry(task, refs, pointIds, total);
+            insertItemsWithDeadlockRetry(task, refs, pointIds, total, now);
         } catch (Exception ex) {
             log.error("[TASK] 子项插入失败，任务置 FAILED taskNo={} 原因={}", task.getTaskNo(), ex.getMessage());
             genTaskMapper.markTerminal(task.getId(), TaskStatus.FAILED.code(),
@@ -169,13 +186,14 @@ public class GenTaskService {
      * @param refs   待分析单元定位
      * @param pointIds 关联测试点
      * @param total  子项总数（日志用）
+     * @param now    本任务所有子项统一的创建时刻（与任务行同源，由 {@link #create} 取一次传下来）
      */
     private void insertItemsWithDeadlockRetry(GenTask task, List<String> refs,
-                                              List<Long> pointIds, int total) {
+                                              List<Long> pointIds, int total, LocalDateTime now) {
         int attempts = 0;
         while (true) {
             try {
-                insertItems(task.getId(), refs, pointIds);
+                insertItems(task.getId(), refs, pointIds, now);
                 return;
             } catch (PessimisticLockingFailureException ex) {
                 if (++attempts >= MAX_ITEM_INSERT_ATTEMPTS) {
@@ -220,7 +238,7 @@ public class GenTaskService {
         int skipped = countSkipped(taskId);
         // error_code 是 NOT NULL 列，"无错误"用空串——传 null 会被 MySQL 严格模式拒掉
         genTaskMapper.markTerminal(taskId, TaskStatus.CANCELED.code(), "", "用户取消",
-                LocalDateTime.now(ZoneOffset.UTC));
+                LocalDateTime.now(clock));
         task.setStatus(TaskStatus.CANCELED.code());
         progressPublisher.finish(task, TaskStatus.CANCELED, "", "用户取消");
         log.info("[TASK] 任务已取消 taskNo={} 跳过子项={}", task.getTaskNo(), skipped);
@@ -256,7 +274,7 @@ public class GenTaskService {
      */
     @Transactional(rollbackFor = Exception.class)
     public List<Long> claimBatch(int limit, String workerId) {
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime now = LocalDateTime.now(clock);
         List<Long> ids = genTaskItemMapper.claimPending(limit, now);
         if (ids.isEmpty()) {
             return ids;
@@ -508,12 +526,22 @@ public class GenTaskService {
      *
      * <p>{@code unit_ref} 取 NULL 而非空串：MySQL 唯一索引把多个 NULL 视为互不冲突，
      * 用例生成场景的 item 不填 unit_ref 时不会互相撞键（见 V5 迁移脚本）。</p>
+     *
+     * <p>整批 item 的 {@code next_run_at} 用<b>调用方传进来的同一个时刻</b>，本方法不自己取时钟：
+     * 同一任务里的子项"可被认领的时刻"没有理由相差毫秒；更实际的原因是本方法会被
+     * {@link #insertItemsWithDeadlockRetry} 重跑，若时刻在这里取，每重试一次整批 item 就换一个时刻。</p>
+     *
+     * @param taskId       所属任务
+     * @param unitRefs     待分析单元定位
+     * @param testPointIds 关联测试点
+     * @param now          本任务所有子项统一的创建时刻（与任务行同源，由 {@link #create} 取一次传下来）
      */
-    private void insertItems(Long taskId, List<String> unitRefs, List<Long> testPointIds) {
+    private void insertItems(Long taskId, List<String> unitRefs, List<Long> testPointIds,
+                             LocalDateTime now) {
         List<GenTaskItem> items = new ArrayList<>();
         if (!unitRefs.isEmpty()) {
             for (String ref : unitRefs) {
-                items.add(newPendingItem(taskId, ref, null));
+                items.add(newPendingItem(taskId, ref, null, now));
             }
         } else {
             for (Long pointId : testPointIds) {
@@ -521,7 +549,7 @@ public class GenTaskService {
                 if (point == null) {
                     throw new BizException(ErrorCode.E_NOT_FOUND, "测试点不存在：" + pointId);
                 }
-                items.add(newPendingItem(taskId, "testpoint:" + pointId, pointId));
+                items.add(newPendingItem(taskId, "testpoint:" + pointId, pointId, now));
             }
         }
         itemTxTemplate.executeWithoutResult(status -> {
@@ -538,9 +566,12 @@ public class GenTaskService {
      * @param unitRef     待分析单元定位（抽点：{@code operation:xxx}/{@code section:n}；
      *                    生成：{@code testpoint:<id>}）
      * @param testPointId 关联测试点（抽点场景为 null）
+     * @param now         本任务所有子项统一的创建时刻（与任务行同源，由 {@link #create} 取一次，
+     *                    经 {@link #insertItemsWithDeadlockRetry} / {@link #insertItems} 传下来）
      * @return 未落库的子项实体
      */
-    private static GenTaskItem newPendingItem(Long taskId, String unitRef, Long testPointId) {
+    private static GenTaskItem newPendingItem(Long taskId, String unitRef, Long testPointId,
+                                              LocalDateTime now) {
         GenTaskItem item = new GenTaskItem();
         item.setTaskId(taskId);
         item.setTestPointId(testPointId);
@@ -555,7 +586,7 @@ public class GenTaskService {
         item.setCompletionTokens(0);
         item.setCostMicro(0L);
         item.setLatencyMs(0);
-        item.setNextRunAt(LocalDateTime.now(ZoneOffset.UTC));
+        item.setNextRunAt(now);
         item.setWorkerId("");
         return item;
     }

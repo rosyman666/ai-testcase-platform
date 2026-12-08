@@ -22,6 +22,7 @@ import com.aittest.testpoint.service.ExtractPlanner;
 import com.aittest.testpoint.service.TestPointExtractService;
 import com.aittest.testpoint.service.TestPointService;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -180,8 +181,10 @@ class CancelInFlightRaceTest {
                         TaskStatus.RUNNING.code().equals(dbTaskStatus.get()) ? 1 : 0);
         when(genTaskItemMapper.countByStatus(TASK_ID))
                 .thenReturn(List.of(row("SUCCESS", SENTINEL_HASHES.size())));
+        // 本类测的是取消竞态，不对任何时间字段做等值断言，因此用真实 UTC 时钟即可
+        //（D-33 只要求业务时间可注入，不要求所有测试都冻结）
         return new GenTaskWorker(genTaskMapper, genTaskItemMapper, genTaskService,
-                progressPublisher, List.of(blocking));
+                progressPublisher, List.of(blocking), Clock.systemUTC());
     }
 
     private static Thread startWorker(GenTaskWorker worker, AtomicReference<Throwable> error) {

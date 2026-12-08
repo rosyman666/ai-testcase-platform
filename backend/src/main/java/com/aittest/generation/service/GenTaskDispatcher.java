@@ -1,7 +1,7 @@
 package com.aittest.generation.service;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
@@ -54,12 +54,23 @@ public class GenTaskDispatcher {
     /** 上次超时回收时刻（纳秒）；0 表示尚未跑过。 */
     private final AtomicLong lastRecycleNanos = new AtomicLong(0L);
 
+    /**
+     * 业务时间来源（D-33）：超时回收的"现在"从这里取。
+     *
+     * <p>注意 {@link #RECYCLE_INTERVAL_NANOS} 的节流仍用 {@link System#nanoTime()}——
+     * 那是<b>相对时长</b>，与业务时间的绝对时刻是两回事，换成注入时钟会让
+     * "冻结时钟 → 回收永不触发"，属于本轮明确不动的系统时间。</p>
+     */
+    private final Clock clock;
+
     public GenTaskDispatcher(GenTaskService genTaskService,
                              GenTaskWorker genTaskWorker,
-                             ThreadPoolTaskExecutor aiTaskExecutor) {
+                             ThreadPoolTaskExecutor aiTaskExecutor,
+                             Clock clock) {
         this.genTaskService = genTaskService;
         this.genTaskWorker = genTaskWorker;
         this.executor = aiTaskExecutor;
+        this.clock = clock;
         String host;
         try {
             host = java.net.InetAddress.getLocalHost().getHostName();
@@ -120,7 +131,7 @@ public class GenTaskDispatcher {
             return;
         }
         try {
-            List<Long> taskIds = genTaskService.recycleExpiredTasks(LocalDateTime.now(ZoneOffset.UTC));
+            List<Long> taskIds = genTaskService.recycleExpiredTasks(LocalDateTime.now(clock));
             for (Long taskId : taskIds) {
                 try {
                     genTaskWorker.finalizeIfDone(taskId);

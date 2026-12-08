@@ -2,9 +2,9 @@ package com.aittest.metrics.dto;
 
 import com.aittest.common.BizException;
 import com.aittest.common.ErrorCode;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -50,22 +50,28 @@ public class MetricsQuery {
     /**
      * 从 HTTP 参数构造并校验查询对象。
      *
+     * <p><b>{@code clock} 是必填参数，不提供无时钟的重载</b>（D-33）：默认时间窗"近 7 天"
+     * 依赖"今天是哪天"，留一个自带 {@code now()} 的便捷重载，测试就会继续用它，
+     * 默认窗口又变回"相对于真实今天"——本轮冻结时钟的收益会被这一个人情口子全部吃掉。
+     * 调用方（{@code MetricsController}）注入容器里唯一的 {@code Clock}。</p>
+     *
      * @param fromText 起始日 {@code yyyy-MM-dd}（可空）
      * @param toText 结束日 {@code yyyy-MM-dd}（可空）
      * @param docId 文档 ID（可空）
      * @param taskId 任务 ID（可空）
      * @param groupBy 分组视角（可空）
+     * @param clock 业务时钟（默认时间窗的"今天"按它算）
      * @return 已归一化的查询对象
      * @throws BizException 日期格式错 / {@code to < from} → 40001
      */
     public static MetricsQuery parse(String fromText, String toText, Long docId,
-                                     Long taskId, String groupBy) {
+                                     Long taskId, String groupBy, Clock clock) {
         MetricsQuery query = new MetricsQuery();
         query.docId = docId;
         query.taskId = taskId;
         query.groupBy = groupBy;
 
-        LocalDate today = LocalDateTime.now(ZoneOffset.UTC)
+        LocalDate today = LocalDateTime.now(clock)
                 .plusHours(SHANGHAI_OFFSET_HOURS)
                 .toLocalDate();
         query.to = parseDate(toText, "to", today);

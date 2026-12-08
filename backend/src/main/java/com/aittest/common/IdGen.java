@@ -1,7 +1,7 @@
 package com.aittest.common;
 
+import java.time.Clock;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
@@ -119,6 +119,23 @@ public class IdGen {
 
     /** 序号播种器，默认恒返回 0（未接线时的退化行为：等同旧的进程内计数器）。 */
     private SeqSeeder seeder = (prefix, day) -> 0;
+
+    /**
+     * 业务时钟（D-33）：单号里的日期段与"跨天清空计数"都按它的日期算。
+     *
+     * <p>必须是 UTC 那一个（见 {@code config/ClockConfig}）：库内时间口径是 UTC，
+     * 若按本地日期切分，北京时间 08:00 前生成的单号会与昨日重号。</p>
+     */
+    private final Clock clock;
+
+    /**
+     * 构造。
+     *
+     * @param clock 业务时钟（容器里唯一那个 {@code appClock}）
+     */
+    public IdGen(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock 不能为 null");
+    }
 
     /** 当前计数所属日期（yyyyMMdd，UTC），跨天时清空全部计数。 */
     private String currentDay = "";
@@ -272,10 +289,13 @@ public class IdGen {
      *
      * <p>必须用 UTC：库内时间口径是 UTC，若按本地日期切分，北京时间 08:00 前生成的单号会与昨日重号。</p>
      *
+     * <p>改成实例方法并走注入时钟（D-33）：日期段跨天是<b>业务时间</b>，
+     * 冻结时钟后"跨天清空计数"这类行为才能写成确定断言。</p>
+     *
      * @return yyyyMMdd
      */
-    private static String today() {
-        return LocalDate.now(ZoneOffset.UTC).format(DAY_FORMAT);
+    private String today() {
+        return LocalDate.now(clock).format(DAY_FORMAT);
     }
 
     /**

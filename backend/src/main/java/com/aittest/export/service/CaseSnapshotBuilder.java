@@ -12,8 +12,8 @@ import com.aittest.generation.mapper.GenTaskMapper;
 import com.aittest.testcase.domain.TestCase;
 import com.aittest.testcase.mapper.TestCaseMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,12 +42,22 @@ public class CaseSnapshotBuilder {
     private final GenTaskMapper genTaskMapper;
     private final ExportProperties exportProperties;
 
+    /**
+     * 业务时钟（D-33）：{@code exportedAt} 从这里取。
+     *
+     * <p>这个字段会进 zip 里的元数据与导出台账，冻结时钟后可以断言等值，
+     * 而不是"在导出前后几秒之间"。</p>
+     */
+    private final Clock clock;
+
     public CaseSnapshotBuilder(TestCaseMapper testCaseMapper,
                                GenTaskMapper genTaskMapper,
-                               ExportProperties exportProperties) {
+                               ExportProperties exportProperties,
+                               Clock clock) {
         this.testCaseMapper = testCaseMapper;
         this.genTaskMapper = genTaskMapper;
         this.exportProperties = exportProperties;
+        this.clock = clock;
     }
 
     /**
@@ -103,7 +113,7 @@ public class CaseSnapshotBuilder {
                 .rows(rows)
                 .caseIds(caseIds)
                 .statusCounts(statusCounts)
-                .exportedAt(LocalDateTime.now(ZoneOffset.UTC))
+                .exportedAt(LocalDateTime.now(clock))
                 .criteria(query.criteria(statuses))
                 .build();
     }

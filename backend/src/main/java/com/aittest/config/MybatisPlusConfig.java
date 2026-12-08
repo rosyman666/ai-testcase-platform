@@ -5,8 +5,8 @@ import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.handlers.MetaObjectHandler;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import org.apache.ibatis.reflection.MetaObject;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -50,11 +50,12 @@ public class MybatisPlusConfig {
     /**
      * 审计字段自动填充器。
      *
+     * @param clock 业务时钟（{@link ClockConfig#appClock()}）
      * @return MetaObjectHandler
      */
     @Bean
-    public MetaObjectHandler auditMetaObjectHandler() {
-        return new AuditMetaObjectHandler();
+    public MetaObjectHandler auditMetaObjectHandler(Clock clock) {
+        return new AuditMetaObjectHandler(clock);
     }
 
     /**
@@ -62,16 +63,27 @@ public class MybatisPlusConfig {
      */
     static class AuditMetaObjectHandler implements MetaObjectHandler {
 
+        /**
+         * 业务时钟（D-33）。审计时间必须与手写的业务时间同源，否则同一行记录里
+         * {@code created_at}（这里填充）与 {@code finished_at}（业务代码写）会来自两个时钟，
+         * 测试无法用一次冻结把两者同时锁住。
+         */
+        private final Clock clock;
+
+        AuditMetaObjectHandler(Clock clock) {
+            this.clock = clock;
+        }
+
         @Override
         public void insertFill(MetaObject metaObject) {
-            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            LocalDateTime now = LocalDateTime.now(clock);
             this.strictInsertFill(metaObject, "createdAt", LocalDateTime.class, now);
             this.strictInsertFill(metaObject, "updatedAt", LocalDateTime.class, now);
         }
 
         @Override
         public void updateFill(MetaObject metaObject) {
-            this.strictUpdateFill(metaObject, "updatedAt", LocalDateTime.class, LocalDateTime.now(ZoneOffset.UTC));
+            this.strictUpdateFill(metaObject, "updatedAt", LocalDateTime.class, LocalDateTime.now(clock));
         }
     }
 }

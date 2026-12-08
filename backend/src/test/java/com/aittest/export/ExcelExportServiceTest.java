@@ -27,6 +27,7 @@ import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -83,7 +84,7 @@ class ExcelExportServiceTest {
     void setUp() {
         properties = new ExportProperties();
         properties.setMaxRows(5000);
-        builder = new CaseSnapshotBuilder(testCaseMapper, genTaskMapper, properties);
+        builder = new CaseSnapshotBuilder(testCaseMapper, genTaskMapper, properties, Clock.systemUTC());
         excelExportService = new ExcelExportService();
     }
 

@@ -9,6 +9,7 @@ import com.aittest.metrics.dto.QualityVO;
 import com.aittest.metrics.dto.RejectReasonPointVO;
 import com.aittest.metrics.service.CostService;
 import com.aittest.metrics.service.MetricsService;
+import java.time.Clock;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -38,9 +39,18 @@ public class MetricsController {
     private final MetricsService metricsService;
     private final CostService costService;
 
-    public MetricsController(MetricsService metricsService, CostService costService) {
+    /**
+     * 业务时钟（D-33）：只用于 {@link MetricsQuery#parse} 的"今天"。
+     *
+     * <p>5 个端点都必须传同一个时钟实例——默认时间窗（近 7 天）如果各端点各取一次
+     * {@code now()}，跨零点前后同时打开的两个视图会落在不同窗口里。</p>
+     */
+    private final Clock clock;
+
+    public MetricsController(MetricsService metricsService, CostService costService, Clock clock) {
         this.metricsService = metricsService;
         this.costService = costService;
+        this.clock = clock;
     }
 
     /** #43 GET /api/metrics/overview：首屏 6 卡片 + p50/p95。 */
@@ -50,7 +60,7 @@ public class MetricsController {
             @RequestParam(name = "to", required = false) String to,
             @RequestParam(name = "docId", required = false) Long docId,
             @RequestParam(name = "taskId", required = false) Long taskId) {
-        return ApiResponse.ok(metricsService.overview(MetricsQuery.parse(from, to, docId, taskId, null)));
+        return ApiResponse.ok(metricsService.overview(MetricsQuery.parse(from, to, docId, taskId, null, clock)));
     }
 
     /** #44 GET /api/metrics/acceptance：按天采纳率趋势（分母 0 的点不渲染「0%」）。 */
@@ -62,7 +72,7 @@ public class MetricsController {
             @RequestParam(name = "taskId", required = false) Long taskId,
             @RequestParam(name = "groupBy", required = false) String groupBy) {
         return ApiResponse.ok(metricsService.acceptance(
-                MetricsQuery.parse(from, to, docId, taskId, groupBy)));
+                MetricsQuery.parse(from, to, docId, taskId, groupBy, clock)));
     }
 
     /** #45 GET /api/metrics/reject-reasons：0 行返回 {@code []}（不是 null）。 */
@@ -73,7 +83,7 @@ public class MetricsController {
             @RequestParam(name = "docId", required = false) Long docId,
             @RequestParam(name = "taskId", required = false) Long taskId) {
         return ApiResponse.ok(metricsService.rejectReasons(
-                MetricsQuery.parse(from, to, docId, taskId, null)));
+                MetricsQuery.parse(from, to, docId, taskId, null, clock)));
     }
 
     /** #46 GET /api/metrics/cost：task/day/model 三视角 + 单用例成本 + 成本 0 成因。 */
@@ -85,7 +95,7 @@ public class MetricsController {
             @RequestParam(name = "taskId", required = false) Long taskId,
             @RequestParam(name = "groupBy", required = false) String groupBy) {
         return ApiResponse.ok(costService.cost(
-                MetricsQuery.parse(from, to, docId, taskId, groupBy)));
+                MetricsQuery.parse(from, to, docId, taskId, groupBy, clock)));
     }
 
     /** #47 GET /api/metrics/quality：首次通过率 / 解析失败率 / p50·p95（不用 avg）。 */
@@ -97,6 +107,6 @@ public class MetricsController {
             @RequestParam(name = "taskId", required = false) Long taskId,
             @RequestParam(name = "groupBy", required = false) String groupBy) {
         return ApiResponse.ok(metricsService.quality(
-                MetricsQuery.parse(from, to, docId, taskId, groupBy)));
+                MetricsQuery.parse(from, to, docId, taskId, groupBy, clock)));
     }
 }

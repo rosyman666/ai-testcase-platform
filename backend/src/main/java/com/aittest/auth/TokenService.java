@@ -73,6 +73,9 @@ public class TokenService {
      * @return token + 过期时间
      */
     public IssuedToken issue(LoginUser user) {
+        // 刻意不用注入的业务时钟（D-33）：JWT 的 exp 衡量的是"从现在起还能用多久"，
+        // 冻结时钟会让 token 永不过期，测试将以"明明过期了却还能用"的形式失败，
+        // 排查方向会被带偏到鉴权实现。系统时间在这一处是需求本身，不是实现细节。
         Instant now = Instant.now();
         long expiresAt = now.getEpochSecond() + ttlSeconds;
         TokenPayload payload = new TokenPayload();
@@ -128,6 +131,7 @@ public class TokenService {
         if (payload == null || payload.uid == null || payload.exp == null) {
             throw new BizException(ErrorCode.E_TOKEN_INVALID);
         }
+        // 同上：过期判定必须用真实时间，冻结时钟会得到"永远没过期"
         if (payload.exp <= Instant.now().getEpochSecond()) {
             throw new BizException(ErrorCode.E_TOKEN_INVALID, "登录已过期，请重新登录");
         }

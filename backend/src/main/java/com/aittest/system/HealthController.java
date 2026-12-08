@@ -65,6 +65,7 @@ public class HealthController {
         data.put("model", model);
         // 传 Instant 对象而不是 Instant.now().toString()：由 JacksonConfig 统一格式化为
         // 固定 3 位毫秒 + Z，与其它时间字段（如 LocalDateTime）保持同一种写法
+        // 时刻本身用系统时间（D-33）：健康检查答的是"此刻服务活着吗"，冻结时钟会让它自证活着
         data.put("time", Instant.now());
         return ApiResponse.ok(data);
     }

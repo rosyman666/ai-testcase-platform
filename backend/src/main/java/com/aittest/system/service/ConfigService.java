@@ -60,6 +60,8 @@ public class ConfigService {
      * @return 公开配置
      */
     public PublicConfigVO publicConfig() {
+        // serverTime 用系统时间（D-33）：它回答"服务端现在几点"，供前端校正本地时钟偏差；
+        // 冻结时钟会让这个字段失去意义（一直返回同一个值，前端算出的偏差也不再变化）。
         PublicConfigVO.AppInfo app = new PublicConfigVO.AppInfo(
                 appName,
                 appVersion,

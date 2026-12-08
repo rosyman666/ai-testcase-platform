@@ -113,6 +113,9 @@ public class ModelPriceCache {
      * @return 不可变映射
      */
     private Map<String, ModelPrice> snapshot() {
+        // 刻意不用注入的业务时钟（D-33）：这里算的是 TTL 的**相对时长**。
+        // 换成冻结时钟会让缓存永不过期（价格改了也不生效），而测试表现是
+        // "过了 TTL 还拿到旧价"，排查方向会被带偏到缓存实现。
         long now = System.currentTimeMillis();
         if (loadedAt != 0L && now - loadedAt < TTL_MS) {
             return cache;

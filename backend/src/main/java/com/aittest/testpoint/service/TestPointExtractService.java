@@ -170,7 +170,8 @@ public class TestPointExtractService {
      */
     public UnitResult extractUnit(ExtractUnit unit, Long taskId, Long taskItemId) {
         UnitOutcome outcome = safeExtract(unit, taskId, taskItemId);
-        return new UnitResult(outcome.result(), outcome.hashes(), outcome.retryable());
+        return new UnitResult(outcome.result(), outcome.hashes(), outcome.retryable(),
+                outcome.errorCode());
     }
 
     /**
@@ -203,15 +204,17 @@ public class TestPointExtractService {
      * @param keptHashes 本单元产出（含命中已有行）的去重键；失败时是该单元原有点的键（保全用）
      * @param retryable  本单元失败是否可重试（D-65）：{@code null} = 成功或未表态，
      *                   {@code FALSE} = 确定性错误（如未配 API Key），{@code TRUE} = 可重试。
-     *                   <p><b>它只在这里和 {@code UnitOutcome} 上存在，<u>不进</u>
-     *                   {@link TestPointExtractResult}</b>：后者是 {@code POST /api/testpoints/extract}
-     *                   的响应体，给它加字段是契约变更，会牵出"后端返回 / 前端类型 / 前端渲染"
-     *                   三处联动（D-28、D-58 同族风险）。可重试性是引擎内部的调度信息，
-     *                   对调用方没有意义。</p>
+     * @param errorCode  本单元失败的真实错误码名（D-66）：{@code null} = 成功或未表态，
+     *                   否则取 {@code LlmException.getErrorCode().name()}。
+     *                   <p><b>retryable 与 errorCode 都只在 {@code UnitResult}/{@code UnitOutcome}
+     *                   上存在，<u>不进</u> {@link TestPointExtractResult}</b>：后者是
+     *                   {@code POST /api/testpoints/extract} 的响应体，给它加字段是契约变更，
+     *                   会牵出"后端返回 / 前端类型 / 前端渲染"三处联动（D-28、D-58 同族风险）。
+     *                   两者都是引擎内部的调度/排障信息，对调用方没有意义。</p>
      * @author 寇豆码
      */
     public record UnitResult(TestPointExtractResult result, Set<String> keptHashes,
-                             Boolean retryable) {
+                             Boolean retryable, String errorCode) {
     }
 
     /**
@@ -296,7 +299,10 @@ public class TestPointExtractService {
             return new UnitOutcome(
                     TestPointExtractResult.failed(unit.sourceRef(), userFacingMessage(ex)),
                     testPointService.keptHashesOfUnit(unit.docId(), unit.operationId(), unit.sectionId()),
-                    ex.isRetryable());
+                    ex.isRetryable(),
+                    // D-66：真实码在这里带出去。此前它只进日志，handler 只能写死 E_LLM_UPSTREAM，
+                    // 「上游 5xx」和「输出不合 schema」在 item 上长得一模一样。
+                    ex.getErrorCode() == null ? "E_LLM_UPSTREAM" : ex.getErrorCode().name());
         }
     }
 
@@ -366,21 +372,23 @@ public class TestPointExtractService {
 
         TestPointExtractResult result = new TestPointExtractResult(unit.sourceRef(), true,
                 drafts.size(), merged.inserted(), parsed.repaired(), parsed.truncated(), null);
-        // 成功路径不对可重试性表态（null）：这一路根本没有失败可谈
-        return new UnitOutcome(result, merged.keptHashes(), null);
+        // 成功路径不对可重试性/错误码表态（都为 null）：这一路根本没有失败可谈
+        return new UnitOutcome(result, merged.keptHashes(), null, null);
     }
 
     /**
-     * 一个单元的抽取产出：结果（进报告）+ 去重键（供文档级取代判定汇总）+ 可重试性。
+     * 一个单元的抽取产出：结果（进报告）+ 去重键（供文档级取代判定汇总）+ 可重试性 + 错误码。
      *
      * @param result    逐单元结果
      * @param hashes    本单元产出（含命中已有行）的去重键
      * @param retryable 失败是否可重试（D-65）：{@code null} = 成功/未表态，否则取
      *                  {@code LlmException.isRetryable()} 的原值
+     * @param errorCode 失败的真实错误码名（D-66）：{@code null} = 成功/未表态，否则取
+     *                  {@code LlmException.getErrorCode().name()}
      * @author 寇豆码
      */
     private record UnitOutcome(TestPointExtractResult result, Set<String> hashes,
-                               Boolean retryable) {
+                               Boolean retryable, String errorCode) {
     }
 
     /**

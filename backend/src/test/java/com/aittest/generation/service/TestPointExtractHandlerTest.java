@@ -160,7 +160,7 @@ class TestPointExtractHandlerTest {
         GenTaskItem item = newItem(7201L, "RUNNING", REF_OK, null);
         Set<String> hashes = new LinkedHashSet<>(List.of("h1", "h2", "h3"));
         when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7201L)))
-                .thenReturn(new UnitResult(okResult(2), hashes, null));
+                .thenReturn(new UnitResult(okResult(2), hashes, null, null));
 
         ItemOutcome outcome = handler.execute(newTask(), item);
 
@@ -178,7 +178,7 @@ class TestPointExtractHandlerTest {
         GenTaskItem item = newItem(7202L, "RUNNING", REF_OK, null);
         TestPointExtractResult failed = TestPointExtractResult.failed(REF_OK, "模型超时");
         when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7202L)))
-                .thenReturn(new UnitResult(failed, new LinkedHashSet<>(List.of("old-point")), null));
+                .thenReturn(new UnitResult(failed, new LinkedHashSet<>(List.of("old-point")), null, null));
 
         ItemOutcome outcome = handler.execute(newTask(), item);
 
@@ -194,13 +194,45 @@ class TestPointExtractHandlerTest {
     }
 
     @Test
+    @DisplayName("D-66 透传：失败单元的真实错误码原样落到 ItemOutcome（不再是写死的 E_LLM_UPSTREAM）")
+    void executePropagatesErrorCodeFromUnitResult() {
+        wirePlan(REF_OK);
+        GenTaskItem item = newItem(7205L, "RUNNING", REF_OK, null);
+        TestPointExtractResult failed = TestPointExtractResult.failed(REF_OK, "输出未通过结构校验");
+        when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7205L)))
+                .thenReturn(new UnitResult(failed, new LinkedHashSet<>(), Boolean.FALSE, "E_SCHEMA_INVALID"));
+
+        ItemOutcome outcome = handler.execute(newTask(), item);
+
+        assertThat(outcome.success()).isFalse();
+        // 关键断言：真实码 E_SCHEMA_INVALID 必须原样落库；写死 E_LLM_UPSTREAM 会在这里红
+        assertThat(outcome.errorCode()).isEqualTo("E_SCHEMA_INVALID");
+        assertThat(outcome.errorMsg()).isEqualTo("输出未通过结构校验");
+    }
+
+    @Test
+    @DisplayName("D-66 兜底：UnitResult 未带码（旧构造）时仍回落 E_LLM_UPSTREAM，不返回 null")
+    void executeFallsBackToUpstreamCodeWhenMissing() {
+        wirePlan(REF_OK);
+        GenTaskItem item = newItem(7206L, "RUNNING", REF_OK, null);
+        TestPointExtractResult failed = TestPointExtractResult.failed(REF_OK, "模型超时");
+        when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7206L)))
+                .thenReturn(new UnitResult(failed, new LinkedHashSet<>(), null, null));
+
+        ItemOutcome outcome = handler.execute(newTask(), item);
+
+        assertThat(outcome.success()).isFalse();
+        assertThat(outcome.errorCode()).isEqualTo("E_LLM_UPSTREAM");
+    }
+
+    @Test
     @DisplayName("D-65 透传：失败单元的 retryable 原样随 ItemOutcome 回来（FALSE 才能让 worker 短路重试）")
     void executePropagatesRetryableFromUnitResult() {
         wirePlan(REF_OK);
         GenTaskItem item = newItem(7203L, "RUNNING", REF_OK, null);
         TestPointExtractResult failed = TestPointExtractResult.failed(REF_OK, "未配置 API Key");
         when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7203L)))
-                .thenReturn(new UnitResult(failed, new LinkedHashSet<>(), Boolean.FALSE));
+                .thenReturn(new UnitResult(failed, new LinkedHashSet<>(), Boolean.FALSE, null));
 
         ItemOutcome outcome = handler.execute(newTask(), item);
 
@@ -217,7 +249,7 @@ class TestPointExtractHandlerTest {
         wirePlan(REF_OK);
         GenTaskItem item = newItem(7210L, "RUNNING", REF_OK, null);
         when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7210L)))
-                .thenReturn(new UnitResult(okResult(1), new LinkedHashSet<>(), null));
+                .thenReturn(new UnitResult(okResult(1), new LinkedHashSet<>(), null, null));
 
         ItemOutcome outcome = handler.execute(newTask(), item);
 
@@ -234,7 +266,7 @@ class TestPointExtractHandlerTest {
         GenTaskItem item = newItem(7211L, "RUNNING", REF_OK, null);
         item.setAttempts(2);
         when(extractService.extractUnit(eq(unit(REF_OK)), eq(TASK_ID), eq(7211L)))
-                .thenReturn(new UnitResult(okResult(1), new LinkedHashSet<>(), null));
+                .thenReturn(new UnitResult(okResult(1), new LinkedHashSet<>(), null, null));
 
         ItemOutcome outcome = handler.execute(newTask(), item);
 

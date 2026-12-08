@@ -228,4 +228,37 @@ class TestPointExtractServiceTest {
         // 反向断言：不能一律写死 FALSE（那会把真·瞬时故障变成不可重试，失败不再自愈）
         assertThat(result.retryable()).isTrue();
     }
+
+    // ------------------------------------------------------------------
+    // D-66：真实错误码必须活着离开抽取链路
+    // ------------------------------------------------------------------
+    //
+    // 与 retryable 同构：码在 safeExtract 把异常转成结果对象那一刻就丢，
+    // 之后 handler 只看得到 UnitResult。TestPointExtractResult 是 HTTP 响应体，
+    // 刻意不加码字段（D-28/D-58），所以码只能挂在 UnitResult 上。
+
+    @Test
+    @DisplayName("D-66 非上游码：extractUnit 带出 schema 真实码（不是写死 E_LLM_UPSTREAM）")
+    void carriesRealErrorCodeOutOfExtractUnit() {
+        when(loggingLlmProvider.chat(any(LlmRequest.class)))
+                .thenThrow(new LlmException(ErrorCode.E_SCHEMA_INVALID, "输出未通过结构校验", false));
+
+        TestPointExtractService.UnitResult result = service.extractUnit(unit("operation:createUser", 1L));
+
+        assertThat(result.result().success()).isFalse();
+        // 关键断言：用 E_SCHEMA_INVALID 而非 E_LLM_UPSTREAM，若实现写死或丢失就红
+        assertThat(result.errorCode()).isEqualTo("E_SCHEMA_INVALID");
+    }
+
+    @Test
+    @DisplayName("D-66 上游码：extractUnit 带出 E_LLM_UPSTREAM（正向，防只认一种码）")
+    void carriesUpstreamErrorCodeOutOfExtractUnit() {
+        when(loggingLlmProvider.chat(any(LlmRequest.class)))
+                .thenThrow(new LlmException(ErrorCode.E_LLM_PARSE_EXHAUSTED, "输出修复耗尽", true));
+
+        TestPointExtractService.UnitResult result = service.extractUnit(unit("operation:getUser", 2L));
+
+        assertThat(result.result().success()).isFalse();
+        assertThat(result.errorCode()).isEqualTo("E_LLM_PARSE_EXHAUSTED");
+    }
 }

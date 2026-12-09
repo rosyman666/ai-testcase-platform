@@ -334,7 +334,7 @@ class GenTaskRetryTest {
     }
 
     @Test
-    @DisplayName("显式 itemIds 里混入别的任务的子项 → 40001，消息点名是哪个 id")
+    @DisplayName("显式 itemIds 里混入别的任务的子项 → 40001，消息点名是哪个 id 且说清是归属问题")
     void explicitItemIdsFromAnotherTaskAreRejected() {
         when(genTaskMapper.selectById(TASK_ID)).thenReturn(task(TaskStatus.PARTIAL.code()));
         when(genTaskItemMapper.selectList(any())).thenReturn(List.of(
@@ -346,11 +346,13 @@ class GenTaskRetryTest {
 
         assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_PARAM_INVALID);
         assertThat(ex.getMessage()).contains("42").contains("不属于该任务");
+        // 这一条是"查到了但不是这个任务的"，与"查不到"必须说是两句话（码相同、文案不同）
+        assertThat(ex.getMessage()).doesNotContain("不存在");
         verify(genTaskItemMapper, never()).requeueForRetry(any(), anyList(), any(), any());
     }
 
     @Test
-    @DisplayName("显式 itemIds 里子项根本不存在 → 40001（与'不属于该任务'同等处理，不静默跳过）")
+    @DisplayName("显式 itemIds 里子项根本不存在 → 40001「不存在」，不与「不属于该任务」混为一谈")
     void explicitMissingItemIdIsRejected() {
         when(genTaskMapper.selectById(TASK_ID)).thenReturn(task(TaskStatus.PARTIAL.code()));
         when(genTaskItemMapper.selectList(any())).thenReturn(List.of());
@@ -359,7 +361,10 @@ class GenTaskRetryTest {
                 () -> service.retry(TASK_ID, List.of(51L), true), BizException.class);
 
         assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_PARAM_INVALID);
-        assertThat(ex.getMessage()).contains("51");
+        // id 根本不存在时报"不属于该任务"会把人引到"任务归属"上去排查，
+        // 而真实原因只是那条子项早就不在了（前端缓存过期 / 传错 id）。
+        assertThat(ex.getMessage()).contains("51").contains("不存在");
+        assertThat(ex.getMessage()).doesNotContain("不属于该任务");
     }
 
     @ParameterizedTest(name = "子项状态 {0} 不允许重投")

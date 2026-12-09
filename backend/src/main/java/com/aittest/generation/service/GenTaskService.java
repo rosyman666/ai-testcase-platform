@@ -400,7 +400,13 @@ public class GenTaskService {
         }
         for (Long id : distinct) {
             GenTaskItem row = byId.get(id);
-            if (row == null || !taskId.equals(row.getTaskId())) {
+            // "查不到"与"查到了但不是这个任务的"必须分开报：前者是 id 本身有问题
+            // （前端缓存过期 / 手抖传错），后者是跨任务越权。混成一句话会把排查方向
+            // 引到"任务归属"上，而真实原因只是那条子项早就不存在了。
+            if (row == null) {
+                throw new BizException(ErrorCode.E_PARAM_INVALID, "子项 " + id + " 不存在");
+            }
+            if (!taskId.equals(row.getTaskId())) {
                 throw new BizException(ErrorCode.E_PARAM_INVALID,
                         "子项 " + id + " 不属于该任务，不能重投");
             }

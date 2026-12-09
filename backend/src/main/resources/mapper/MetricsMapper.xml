@@ -186,10 +186,27 @@
         </if>
     </select>
 
-    <!-- #47：首次通过率 / 生成成功率。数据源只有 gen_task_item；按 degraded 拆分本批不纳入 -->
+    <!-- #47：首次通过率 / 生成成功率。数据源只有 gen_task_item；按 degraded 拆分本批不纳入
+
+         ## firstPassCount 为什么多一个 retry_round = 0（#28 retry 落地后追加）
+
+         attempts 是**轮内序号**：worker 成功时写 attempts = 读到的值 + 1，所以 attempts = 1
+         原本准确表示"第一次就成"。但 #28 重投会把 attempts 归零——于是一个实际跑了 4 次、
+         第 5 次才成功的 item，重投后会被记成"首次通过"，首次通过率**偏乐观**。
+         归零本身不能改（不归零则跑满 3 次的 item 重投后一次都跑不了），
+         所以 attempts 再也无法区分"一次就成"与"重投后一次就成"。
+
+         gen_task.retry_round > 0 是唯一可用的判据（没有任何子项级的"被重投过"标记）。
+         代价：同一任务里第一轮就成功、没被重投的子项也会被一起排除——retry_round 是
+         任务级而非子项级。**这是刻意偏保守**：宁可少算首次通过，也不要多算。
+         要精确到子项级就得给 gen_task_item 加列，为一个次级指标不值得。
+
+         totalItems / successCount **不加**这个条件：被重投过的任务，子项仍要进分母，
+         最终成功了也仍算"生成成功"。只有"首次通过"这一项必须排除它们。 -->
     <select id="selectQuality" resultType="java.util.HashMap">
         SELECT COUNT(*)                                                                        AS totalItems,
                COALESCE(SUM(CASE WHEN gti.attempts = 1 AND gti.status = 'SUCCESS'
+                                  AND gt.retry_round = 0
                                 THEN 1 ELSE 0 END), 0)                                         AS firstPassCount,
                COALESCE(SUM(CASE WHEN gti.status = 'SUCCESS' THEN 1 ELSE 0 END), 0)         AS successCount
           FROM gen_task_item gti

@@ -157,6 +157,12 @@ public class MetricsService {
     /**
      * #47 quality：首次通过率 / 解析失败率 / p50·p95（不用 avg），不依赖 T10。
      *
+     * <p><b>首次通过率的分子排除了 {@code retry_round > 0} 的任务</b>（判据在
+     * {@code MetricsMapper.selectQuality} 的 SQL 里）：{@code attempts} 是轮内序号，
+     * #28 重投会把它归零，于是"实际跑了 4 次、第 5 次才成功"会被记成首次通过。
+     * 分母 {@code totalItems} 与 {@code successCount} 不受影响——被重投过的子项
+     * 仍要进分母，最终成功了也仍算生成成功。</p>
+     *
      * @param query 时间窗 + 可选过滤 + groupBy
      * @return QualityVO
      */

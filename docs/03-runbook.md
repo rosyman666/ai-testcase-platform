@@ -15,7 +15,7 @@
 | MySQL | **8.0+** | 用到 `FOR UPDATE SKIP LOCKED`、`DATETIME(3)`、`utf8mb4_0900_ai_ci`。5.7 起不来，MariaDB 未验证 |
 | JDK | 17+ | Spring Boot 3 要求 |
 | Node | 18+ | Vite 5 要求 |
-| Maven | 3.8+ | 用 wrapper 也行（`backend/mvnw`） |
+| Maven | **3.6.3+** | Spring Boot 3 的下限；实测 3.9.9。仓库**未带 mvnw wrapper**，需自行安装（`mvn -v` 确认） |
 
 **MySQL 必须显式设置 `sql_mode`**，不能依赖版本默认值：
 

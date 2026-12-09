@@ -115,8 +115,8 @@ ai-testcase-platform/
 | 依赖 | 版本 |
 |---|---|
 | JDK | 17+ |
-| Maven | 3.9+ |
-| Node.js | 20+ |
+| Maven | 3.6.3+（Spring Boot 3 下限，实测 3.9.9；仓库未带 mvnw，需自行安装） |
+| Node.js | 18+（Vite 5 要求，实测 22.x） |
 | MySQL | 8.0+（异步任务依赖 `FOR UPDATE SKIP LOCKED`，5.7 不可用） |
 
 ### 一键启动（推荐）

@@ -63,10 +63,10 @@ import org.springframework.test.context.ActiveProfiles;
  * @author 寇豆码
  */
 @Tag("mysql")
+// 不关闭 Flyway：空库上由测试自己迁移，否则本类只能在"已被 dev 建过表"的库上跑
 @SpringBootTest(properties = {
         "ai.provider=mock",
-        "ai.api-key=",
-        "spring.flyway.enabled=false"
+        "ai.api-key="
 })
 @ActiveProfiles("test")
 @EnabledIf("com.aittest.generation.service.FewShotWiringTest#mysqlAvailable")

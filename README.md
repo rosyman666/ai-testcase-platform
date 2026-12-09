@@ -1,5 +1,6 @@
 # AI Testcase Platform
 
+[![CI](https://github.com/rosyman666/ai-testcase-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/rosyman666/ai-testcase-platform/actions/workflows/ci.yml)
 ![status](https://img.shields.io/badge/status-MVP%20in%20progress-orange)
 ![java](https://img.shields.io/badge/Java-17-orange)
 ![spring](https://img.shields.io/badge/Spring%20Boot-3.3.5-6DB33F)

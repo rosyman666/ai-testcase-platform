@@ -56,10 +56,13 @@ import org.springframework.test.web.servlet.MvcResult;
  * @author 寇豆码
  */
 @Tag("mysql")
+// 这里**不关闭 Flyway**：本类的隐含前提是"表已存在"，而这个前提在全新库上不成立——
+// CI 与"新机器按 README 跑一遍"都从空库开始。让测试自己迁移，"空库 → 全绿"才是一条
+// 可证明的性质，而不是开发机上的巧合（同类陷阱见 §11.1 D-68）。
+// 迁移位置只有 classpath:db/migration，不含 db/demo，所以跑测试不会往库里灌演示数据。
 @SpringBootTest(properties = {
         "ai.provider=mock",
-        "ai.api-key=",
-        "spring.flyway.enabled=false"
+        "ai.api-key="
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")

@@ -1,0 +1,198 @@
+# =============================================================================
+# CI：后端全量测试（含真库集成用例）+ 前端类型检查与测试
+#
+# 为什么 CI 里要起一个真 MySQL，而不是退回 H2：
+#   后端 363 个用例里有 19 个被环境变量开关控制，它们验证的恰好是 H2 做不到的
+#   那部分——`@@session.time_zone`、`UTC_TIMESTAMP(3)`、`FOR UPDATE SKIP LOCKED`
+#   的真实语义、`1406`/`1062` 的错误码映射、`SUBSTRING`/`CAST` 的播种 SQL 语义
+#   （见 docs/03-runbook.md §6 与 §11.1 D-18）。
+#   如果 CI 不提供真库，这些用例会静默跳过，徽章照样是绿的，但最需要被持续
+#   验证的那部分从未跑过——这正是 D-68 记录的同一类陷阱："验收在开发机上永远绿"。
+#
+# 四个开关（少设一个，对应的一批用例就会静默跳过，所以下面逐个显式给出）：
+#   IT_DB_PASSWORD     -> ApiSmokeTest / TimezoneTest / FewShotWiringTest
+#   IDGEN_DB_PASSWORD  -> IdGenSeedingTest（另两个是它的可选覆盖项）
+#
+# 迁移不预置：Flyway 由测试上下文触发，从 V1 一路建到 V7，等于顺带验证了
+#   "空库能否一次建起来"（T14 ① 的新机器路径）。
+# =============================================================================
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支连续推送时取消上一轮，避免排队堆积（只影响 CI，不碰任何数据）
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 仅用于 CI 的假口令：不连接任何真实系统，容器销毁即失效
+  CI_DB_PASSWORD: ci-root-pwd
+  CI_DB_NAME: ai_testcase_ci
+
+jobs:
+  backend:
+    name: 后端测试（JDK 17 + MySQL 8）
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-pwd
+          # 由镜像负责建库：Flyway 只会建表，不会 CREATE DATABASE
+          MYSQL_DATABASE: ai_testcase_ci
+        ports:
+          # 映射到 3307 而不是 3306：GitHub 的 ubuntu 镜像预装了 MySQL，
+          # 直接占用 3306 有"端口已被分配"的风险。换一个宿主端口就彻底避开，
+          # 容器内部仍是 3306（health-cmd 里的 127.0.0.1 指容器自己）。
+          - 3307:3306
+        # mysqladmin ping 走 TCP，避免 socket 已就绪但端口未监听的假就绪
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=tcp -h 127.0.0.1 -uroot -pci-root-pwd"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+          --health-start-period=20s
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # 用 docker exec 进容器执行，而不是依赖宿主机的 mysql 客户端：
+      # runner 镜像里装了什么不该成为 CI 的前提条件。
+      # MySQL 8.0 默认 sql_mode 已含 STRICT_TRANS_TABLES 与 ONLY_FULL_GROUP_BY，
+      # 与 docs/03-runbook.md §1.1 的要求一致。但这里断言一次而不是假设一次：
+      # 这两个模式缺失时不会报错，只会静默截断，40004 / 40902 两个错误码永不触发。
+      - name: 校验 MySQL 前置条件
+        run: |
+          MODE=$(docker exec ${{ job.services.mysql.id }} \
+            mysql -uroot -p"$CI_DB_PASSWORD" -N -e "SELECT @@GLOBAL.sql_mode;")
+          echo "sql_mode=$MODE"
+          case "$MODE" in
+            *STRICT_TRANS_TABLES*) echo "OK: STRICT_TRANS_TABLES" ;;
+            *) echo "::error::sql_mode 缺 STRICT_TRANS_TABLES，40004/40902 将永不触发"; exit 1 ;;
+          esac
+          case "$MODE" in
+            *ONLY_FULL_GROUP_BY*) echo "OK: ONLY_FULL_GROUP_BY" ;;
+            *) echo "::error::sql_mode 缺 ONLY_FULL_GROUP_BY"; exit 1 ;;
+          esac
+
+      # IdGenSeedingTest 不接 Spring（自己造 JdbcTemplate 直连），因此不会触发 Flyway；
+      # 而 surefire 不保证测试类的执行顺序。若把两者放进同一次运行，它能不能拿到表
+      # 就变成了"碰运气"。所以先用一个会启动 Spring 上下文的用例把空库建成全量 schema，
+      # 再跑全量——顺序是显式的，不依赖包名字母序。
+      - name: 空库建成全量 schema
+        working-directory: backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3307'
+          DB_NAME: ${{ env.CI_DB_NAME }}
+          DB_USERNAME: root
+          DB_PASSWORD: ${{ env.CI_DB_PASSWORD }}
+          AUTH_TOKEN_SECRET: ci-only-fake-secret-not-for-any-real-deployment
+          IT_DB_PASSWORD: ${{ env.CI_DB_PASSWORD }}
+        run: mvn -B -ntp test -Dtest=TimezoneTest -DfailIfNoSpecifiedTests=false
+
+      - name: 跑后端测试
+        working-directory: backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3307'
+          DB_NAME: ${{ env.CI_DB_NAME }}
+          DB_USERNAME: root
+          DB_PASSWORD: ${{ env.CI_DB_PASSWORD }}
+          AUTH_TOKEN_SECRET: ci-only-fake-secret-not-for-any-real-deployment
+          # 开关一：三个 Spring 集成测试类
+          IT_DB_PASSWORD: ${{ env.CI_DB_PASSWORD }}
+          # 开关二：IdGen 播种 SQL 回归（裸 JDBC，直连同一库）
+          IDGEN_DB_PASSWORD: ${{ env.CI_DB_PASSWORD }}
+          IDGEN_DB_USERNAME: root
+          IDGEN_DB_URL: jdbc:mysql://127.0.0.1:3307/${{ env.CI_DB_NAME }}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true
+        run: mvn -B -ntp test
+
+      # 跳过即失败：开关漏设时测试会静默 skip，"绿"就成了假绿。
+      # 这里把有跳过的类逐个点名，避免只看到一句"仍有 N 例被跳过"却不知道是哪些。
+      - name: 汇总测试结果
+        if: always()
+        working-directory: backend
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+
+          classes = total = fail = err = skip = 0
+          skipped_classes = []
+          for path in sorted(glob.glob('target/surefire-reports/*.txt')):
+              text = open(path, encoding='utf-8', errors='replace').read()
+              m = re.search(r'Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)', text)
+              if not m:
+                  continue
+              classes += 1
+              total += int(m.group(1))
+              fail += int(m.group(2))
+              err += int(m.group(3))
+              s = int(m.group(4))
+              skip += s
+              if s:
+                  skipped_classes.append(f'{os.path.basename(path)}: {s}')
+
+          print(f'测试类={classes} 用例={total} 失败={fail} 错误={err} 跳过={skip}')
+
+          if skip:
+              print('::error::仍有 %d 例被跳过——真库开关没生效，这次绿是假的' % skip)
+              for line in skipped_classes:
+                  print('  跳过 -> ' + line)
+              sys.exit(1)
+          if fail or err:
+              sys.exit(1)
+          PY
+
+      - name: 失败时保留报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: backend/target/surefire-reports/
+          retention-days: 7
+
+  frontend:
+    name: 前端类型检查与测试
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        working-directory: frontend
+        run: npm ci
+
+      - name: 跑测试
+        working-directory: frontend
+        run: npm test
+
+      # build 内部先跑 typecheck（tsc --noEmit 两份 tsconfig），
+      # 所以这一步同时兜住"类型对不上"与"打不出包"两种失败
+      - name: 类型检查与构建
+        working-directory: frontend
+        run: npm run build

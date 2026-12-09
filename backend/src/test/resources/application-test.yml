@@ -19,8 +19,11 @@ spring:
       max-lifetime: 120000
       pool-name: AiTestHikariPool-IT
   flyway:
-    # 真库已由 dev profile 建好表；测试只验证不重建，避免测试跑完污染迁移历史。
-    # baseline-on-migrate / locations 沿用 application.yml。
+    # 打开而不是关掉：集成用例（ApiSmokeTest / TimezoneTest / FewShotWiringTest）的
+    # 隐含前提是"表已存在"，若靠 dev profile 预先建表，那么这套验收在全新库上必然失败，
+    # 只在开发机上绿——正是 §11.1 D-68 记录的同一类陷阱。让测试自己迁移之后，
+    # "空库 → 全绿"变成一条可证明的性质，CI 与"新机器按 README 跑一遍"都能直接复用。
+    # 迁移位置只有 classpath:db/migration，不含 db/demo，所以跑测试不会灌入演示数据。
     enabled: true
     validate-on-migrate: true
 

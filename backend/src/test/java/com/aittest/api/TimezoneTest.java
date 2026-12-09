@@ -52,12 +52,11 @@ import org.springframework.test.context.ActiveProfiles;
  * @author 寇豆码
  */
 @Tag("mysql")
+// 不关闭 Flyway：空库上由测试自己迁移，否则本类只能在"已被 dev 建过表"的库上跑
 @SpringBootTest(properties = {
         // 覆盖 .env 里的 openai-compatible：测试一律 mock，绝不碰外网/API Key
         "ai.provider=mock",
-        "ai.api-key=",
-        // 真库已由 dev profile 建好表，测试不重建
-        "spring.flyway.enabled=false"
+        "ai.api-key="
 })
 @ActiveProfiles("test")
 @EnabledIf("com.aittest.api.TimezoneTest#mysqlAvailable")

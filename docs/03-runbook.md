@@ -317,6 +317,34 @@ java -jar app.jar --spring.profiles.active=prod
 >
 > `application-prod.yml` 里**不允许出现任何 `${KEY:默认值}`**，一律 `${KEY}`。
 
+### 4.9 前端测试偶发 `EPERM ... \web\<sha1>`，且用例数变小
+
+> **本节记录的是一个已经根治的问题。** 现在 `frontend/vitest.config.ts` 固定 `singleFork`（单进程跑全部测试文件）。如果又见到下面的症状，第一件事是查这个配置有没有被人改回并行——**不要**先怀疑测试代码。
+
+历史症状：`npm test` 报 `20 files / 169 tests` 全绿，偶尔变成下面这样：
+
+```
+Unhandled Error
+Error: EPERM: operation not permitted, open '%TEMP%\E-15k0P4y9GgM9XzCi27m\web\40b9f1f3...'
+ ❯ Proxy.fetch node_modules/vitest/dist/chunks/resolveConfig.rBxzbVsl.js:6643:7
+```
+
+同时 `Test Files` / `Tests` 计数**变小**（实测出现过 `19 files / 154`、`19 files / 160`、`18 files / 147`）。
+
+**根因在 Vitest 内部，与本项目代码无关。** forks 池下 worker 读不到主进程的 module graph，所以每个模块的转换产物要由主进程写到 `os.tmpdir()/<E-随机>/<transformMode>/<sha1(id)>`，再把路径回传给 worker（`createMethodsRPC(project, { cacheFs: true })`——`cacheFs` **硬编码 `true`，没有配置项能关掉**）。写之前要先 `await mkdir(dir)`，这个 await 把「同一路径是否已在写」的去重判断和真正的 `writeFile` 拆成了两步：启动瞬间 N 个 fork 同时请求同一批公共依赖（react / MUI / testing-library），就会对**同一路径并发写**，Windows 上偶发 `EPERM`。被撞掉的文件在**模块加载阶段**就失败，所以它的用例一条都没跑，计数随之变小。
+
+判据：栈里出现 `vitest/dist/chunks/resolveConfig*.js` + 临时目录路径，且**没有任何 `src/` 下的帧**。反过来，栈里有 `src/` 就是真失败，不要按这条处理。
+
+**处置：把 `vitest.config.ts` 的 `poolOptions.forks.singleFork` 恢复成 `true`。**
+
+| 曾经的临时办法 | 为什么不用 |
+|---|---|
+| 重跑一遍 | 治标。而且 CHANGELOG 的 Fixed 段记过更糟的形态：那次连 `Unhandled Error` 都没有，**显示全绿而实际少跑了一批**。这类"绿着但没跑全"重跑一次是发现不了的 |
+| `--fileParallelism=false` | 有效但慢：实测 43s（`singleFork` 11s）。它每次都要重新 transform，而 `singleFork` 复用同一进程内的模块缓存 |
+| 给 CI 加重试 | 会连真失败一起盖掉。这条错误会经 `checkUnhandledErrors` 把 `process.exitCode` 置 1（`cli-api.DqsSTaIi.js:11048`），本来就看得见 |
+
+> **顺带一条纪律**：**别用 `npm test 2>&1 | tail -n` 看结果**。管道会吃掉退出码，上表那三种"变小的计数"在 `tail` 里长得和全绿一模一样。要看退出码就 `npm test; echo "exit=$?"`，或者看 `Test Files` 那一行的数字——**files 与 tests 两个数字都要看**。
+
 ---
 
 ## 5. 手工修数据（**这一节请务必读完再动手**）
@@ -479,9 +507,7 @@ mysqldump --single-transaction --set-gtid-purged=OFF \
 | 限制 | 影响 | 现状 |
 |---|---|---|
 | `SseEmitterRegistry` 是**进程内** `ConcurrentHashMap` | 多实例部署下，连到实例 A 的客户端收不到实例 B 的进度 | 单机部署，**明确列为已知限制而非缺陷**。要支持多实例必须换 Redis Pub/Sub 或网关广播 |
-| `POST /api/tasks/{id}/retry` 未交付 | 任务失败后只能重新创建 | 主动延后。前端应禁用重试按钮并提示"待交付" |
 | `GET /api/metrics/execution` 未交付 | 看板没有"执行通过率"Tab | 待 T10 数据积累 |
-| 前端未接 CI | 依赖本地 `npx vitest run` | 部分受限环境（沙箱拦截写临时目录）下并行跑会抛 `EPERM` 导致整文件被跳过，退出码为 1——这是环境限制不是用例失败，用 `--no-file-parallelism` 规避 |
 | `sql_mode` 缺 `STRICT_TRANS_TABLES` 时**只有文档约束、没有启动期 WARN** | 运维不会收到信号，只会看到 `40004` 永不触发而脏数据在进库 | 设计（§8.8 ③）要求打 WARN，实现侧目前只有 `TimezoneGuard`。**这是已知缺口**，人工按 §1.1 自查 |
 
 ---

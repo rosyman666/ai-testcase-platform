@@ -16,13 +16,17 @@
  * 5. **成功后必须重新订阅 SSE**：终态时后端已经 `close()` 了连接且重投时
  *    不推事件，漏了 `reconnect()` 的症状是"toast 说成功、页面永远停在已失败"。
  *
+ * 另有一组 `— 终态兜底 refetch`，锁的是**另一个既有缺陷**：兜底请求原先写在渲染体里，
+ * 每次重渲染都会重发（详见那组用例的注释）。
+ *
  * `useTaskStream` 被整体打桩（而不是打桩 `@/api/sse`）：本页对流的依赖只有
  * `{items, terminal, connection, reconnect}` 四个字段，打桩 hook 能直接断言
- * `reconnect` 被调用；打桩 EventSource 则要伪造帧序列，与本次改动的关注点无关。
+ * `reconnect` 被调用、也能在用例中途翻转 `terminal`；打桩 EventSource 则要伪造帧序列，
+ * 与本次改动的关注点无关。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@mui/material/styles';
@@ -64,6 +68,17 @@ const useTaskStreamMock = vi.mocked(useTaskStream);
 
 /** 重新订阅探针：重投成功后必须被调用一次。 */
 const reconnectMock = vi.fn();
+
+/**
+ * `useTaskStream` 的可变返回：`terminal` 必须能在用例中途翻转，
+ * 否则"终态兜底 refetch 只在终态那一刻跑一次"这件事根本没法测
+ * （固定值只能测到"一直真"或"一直假"，两种都测不出"由假变真"）。
+ *
+ * 用 `mockImplementation` 而不是 `mockReturnValue`：每次渲染都会重新读这两个变量，
+ * 用例里改完再 `rerender(ui())` 就能把新值送进页面。
+ */
+let streamTerminal = false;
+let streamItems: TaskStreamState['items'] = [];
 
 /** 6 个任务状态里，只有这两个允许重投（与后端 `TaskStatus#isRetryable()` 一致）。 */
 const RETRYABLE_STATUS = ['PARTIAL', 'FAILED'];
@@ -126,13 +141,21 @@ function buildItem(overrides: Partial<GenTaskItemVO> = {}): GenTaskItemVO {
 }
 
 /**
+ * `renderPage` 的返回值：RTL 的 render 结果 + 同一个 UI 工厂。
+ *
+ * `ui` 必须一起返回：`rerender` 要重新给一个 element，而 `QueryClient` 必须是**同一个实例**
+ * （换实例等于整页重挂，`terminal` 由假变真这件事就测不出来了）。
+ */
+type RenderPageResult = ReturnType<typeof render> & { ui: () => ReactElement };
+
+/**
  * 渲染任务详情页（必须走 `<Routes>` 才能拿到 `useParams().id`）。
  *
  * `retry: 0`：默认重试三次会让拒绝态用例多等两轮退避，CI 上表现为随机超时。
  *
- * @returns RTL 的 render 结果
+ * @returns RTL 的 render 结果 + UI 工厂（供 `rerender` 复用同一个 QueryClient）
  */
-function renderPage(): ReturnType<typeof render> {
+function renderPage(): RenderPageResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: 0, refetchOnWindowFocus: false } },
   });
@@ -149,7 +172,7 @@ function renderPage(): ReturnType<typeof render> {
     </QueryClientProvider>
   );
 
-  return render(ui());
+  return { ...render(ui()), ui };
 }
 
 /** 打开确认框并确认重投（三条用例共用，避免各自复制一遍点击序列）。 */
@@ -159,6 +182,18 @@ async function openAndConfirmRetry(): Promise<void> {
   fireEvent.click(within(dialog).getByRole('button', { name: '确认重投' }));
 }
 
+/**
+ * 把微任务队列跑空，给异步 refetch 一个"落地"的机会。
+ *
+ * 断言**没有**发请求时必须先给对方机会：直接 `expect(count).toBe(n)` 在 refetch
+ * 还没来得及调 `queryFn` 时就已经通过了，那种绿是"什么都没等到"的绿。
+ */
+async function flushAsync(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+}
+
 beforeEach(() => {
   getTaskMock.mockReset().mockResolvedValue(buildTask());
   listTaskItemsMock.mockReset().mockResolvedValue([buildItem()]);
@@ -166,18 +201,22 @@ beforeEach(() => {
   toastMock.mockClear();
   reconnectMock.mockReset();
 
-  // 一个稳定的返回对象：每次渲染换新对象会让 `useMemo` 的依赖永远变化
-  const streamState: TaskStreamState & { reconnect: () => void } = {
+  // 稳定的空数组：每次渲染换新数组会让 `useMemo` 的依赖永远变化
+  streamItems = [];
+  // 默认 false 的理由（**不是**为了绕开终态兜底的缺陷——那个缺陷已修）：
+  // 本文件绝大多数用例断言的是"重投这个动作发了几次请求"，`terminal` 给真会让
+  // 基线凭空多出两次兜底请求，`toBeGreaterThan(1)` 之类的断言就退化成"恒真"。
+  // 终态兜底本身由文件末尾 `— 终态兜底 refetch` 的两条用例覆盖，那里显式把
+  // `streamTerminal` 切成 true，是本缺陷的判别器。
+  streamTerminal = false;
+  useTaskStreamMock.mockReset().mockImplementation(() => ({
     snapshot: null,
-    items: [],
-    // 刻意给 false：为 true 时页面在渲染期就会 refetch（既有实现），
-    // 会让"调用次数"这类断言变成测渲染次数，而不是测重投行为
-    terminal: false,
+    items: streamItems,
+    terminal: streamTerminal,
     connection: 'closed',
     errorFrame: null,
     reconnect: reconnectMock,
-  };
-  useTaskStreamMock.mockReturnValue(streamState);
+  }));
 });
 
 afterEach(() => {
@@ -353,5 +392,99 @@ describe('pages/tasks/TaskDetail — 重投失败', () => {
     fireEvent.click(await screen.findByRole('button', { name: '重投失败项' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByText('没有可重投的子项')).toBeNull();
+  });
+});
+
+/**
+ * 终态兜底 refetch：**这条 describe 是一个真实缺陷的判别器**。
+ *
+ * 旧实现把兜底写在渲染体里（`if (terminal) { refetchItems(); refetchTask(); }`），
+ * 注释却写着"一次性"。它一次都不是——只要 `terminal` 为真，每次重渲染都会重发两个请求。
+ * 之所以线上没炸，是因为 react-query 默认的 `structuralSharing` 在数据深度相等时
+ * 保持引用不变、不触发重渲染；**那是运气**，数据一变（另一个客户端改了任务、
+ * SSE 补了一条 item）就进入"引用变 → 重渲染 → 再发两个请求"的风暴。
+ *
+ * 而重投这个功能恰好就在终态打开弹窗：打开、关掉、再打开，每次两个请求。
+ * 所以下面第一条用例不是"顺手补个覆盖"，它是"旧实现必红"的那条。
+ */
+describe('pages/tasks/TaskDetail — 终态兜底 refetch', () => {
+  it('terminal 由假变真时恰好兜一次底（不是零次，也不是两次）', async () => {
+    const { rerender, ui } = renderPage();
+    await screen.findByRole('button', { name: '重投失败项' });
+    await flushAsync();
+
+    // 基线：首屏那两次（详情 + 明细），此时 terminal 还是假
+    const taskBefore = getTaskMock.mock.calls.length;
+    const itemsBefore = listTaskItemsMock.mock.calls.length;
+    expect(streamTerminal).toBe(false);
+
+    streamTerminal = true;
+    rerender(ui());
+
+    // 恰好 +1：零次说明兜底没生效（SSE 丢了 item 就永远补不回来），
+    // 两次说明又在别处发了一遍
+    await waitFor(() => expect(getTaskMock.mock.calls.length).toBe(taskBefore + 1));
+    await waitFor(() => expect(listTaskItemsMock.mock.calls.length).toBe(itemsBefore + 1));
+
+    // 再给一轮机会：确认没有"第二发"在路上
+    await flushAsync();
+    expect(getTaskMock.mock.calls.length).toBe(taskBefore + 1);
+    expect(listTaskItemsMock.mock.calls.length).toBe(itemsBefore + 1);
+  });
+
+  it('终态下无关重渲染（打开/关闭重投确认框、rerender）不会重发兜底请求', async () => {
+    const { rerender, ui } = renderPage();
+    await screen.findByRole('button', { name: '重投失败项' });
+    await flushAsync();
+
+    // 先把页面推到终态，并等那次兜底落地
+    streamTerminal = true;
+    rerender(ui());
+    await flushAsync();
+
+    const taskSettled = getTaskMock.mock.calls.length;
+    const itemsSettled = listTaskItemsMock.mock.calls.length;
+
+    // ① 打开确认框（一次重渲染）
+    fireEvent.click(screen.getByRole('button', { name: '重投失败项' }));
+    const dialog = await screen.findByRole('dialog');
+    // ② 关掉（又一次重渲染）
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // ③ 再来一次与数据无关的 rerender
+    rerender(ui());
+    await flushAsync();
+
+    // 旧实现里这三步会各打两次请求；修好后一次都不该多。
+    // 断言"计数不变"必须先 `flushAsync()` 给对方机会——否则绿的是"什么都没等到"。
+    expect(getTaskMock.mock.calls.length).toBe(taskSettled);
+    expect(listTaskItemsMock.mock.calls.length).toBe(itemsSettled);
+    // 顺带钉住：整个过程一次重投都没发生（别把"没发请求"测成"没渲染"）
+    expect(retryTaskMock).not.toHaveBeenCalled();
+  });
+
+  it('terminal 回到假（重投成功后任务变回 RUNNING）会重置守卫，下次终态还能再兜一次底', async () => {
+    const { rerender, ui } = renderPage();
+    await screen.findByRole('button', { name: '重投失败项' });
+    await flushAsync();
+
+    // 第一次终态 → 兜一次
+    streamTerminal = true;
+    rerender(ui());
+    await flushAsync();
+    const afterFirstTerminal = getTaskMock.mock.calls.length;
+    expect(afterFirstTerminal).toBeGreaterThanOrEqual(2);
+
+    // 重投成功 → 任务回到 RUNNING，terminal 变假
+    streamTerminal = false;
+    rerender(ui());
+    await flushAsync();
+
+    // 第二次终态 → 必须再兜一次（漏了守卫的 reset，这里会是 0 次增量）
+    streamTerminal = true;
+    rerender(ui());
+    await waitFor(() =>
+      expect(getTaskMock.mock.calls.length).toBe(afterFirstTerminal + 1),
+    );
   });
 });

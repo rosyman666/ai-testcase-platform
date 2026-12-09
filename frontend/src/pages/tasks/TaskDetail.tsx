@@ -14,7 +14,7 @@
  * 是前端的责任，漏了它的症状是"点了重投、toast 说成功、页面永远停在已失败"。
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -134,14 +134,35 @@ export default function TaskDetail(): JSX.Element {
     return Array.from(base.values());
   }, [items, stream.items]);
 
-  // 终态后 refetch /items 兜底（SSE 有损，done 后可能丢 item）
+  // 终态后 refetch 兜底（SSE 是有损通道，`done` 之后仍可能丢 item，/items 才是权威来源）。
+  //
+  // ⚠️ **必须用 effect + ref 守卫，不能写在渲染体里**。写在渲染体里的版本是
+  // `if (terminal) { refetchItems(); refetchTask(); }`，注释还写着"一次性"——它一次都不是：
+  // 只要 `terminal` 为真，**每次重渲染都会重新发两个请求**。打开/关闭重投确认框、
+  // 展开任意一行、切一下筛选，都各打两次。
+  //
+  // 之所以看起来没出问题，是因为 react-query 默认的 `structuralSharing` 在数据深度相等时
+  // 保持引用不变、不触发重渲染。**那是运气，不是设计**：数据一旦真的变了（另一个客户端
+  // 改了任务、SSE 补了一条 item），引用变化 → 重渲染 → 又发两个请求，形成请求风暴。
+  //
+  // 守卫的两个方向都要有：
+  // - `terminal` 由假变真 → 兜一次底（且只一次）；
+  // - `terminal` 回到假（重投成功后任务变回 RUNNING）→ 重置守卫，让**下一次**终态
+  //   还能再兜一次底。漏了这行，重投后的那次终态就再也不会补拉。
   const terminal = stream.terminal;
-  if (terminal) {
-    // 一次性 refetch（避免无限循环——用 useEffect 不太好控制，这里用事件式）
-    // 实际上 react-query 的 staleTime 会在下次 mount 时自动拉，这里手动触发一次
-    refetchItems();
-    refetchTask();
-  }
+  const refetchedOnTerminalRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!terminal) {
+      refetchedOnTerminalRef.current = false;
+      return;
+    }
+    if (refetchedOnTerminalRef.current) return;
+    refetchedOnTerminalRef.current = true;
+    // 组件挂载时 `terminal` 已经是真（直接打开一个已完成任务）也走这里：
+    // 那种情况本来就需要兜一次底，不要加"跳过首次"的逻辑。
+    void refetchItems();
+    void refetchTask();
+  }, [terminal, refetchItems, refetchTask]);
 
   const handleCancel = async (): Promise<void> => {
     try {

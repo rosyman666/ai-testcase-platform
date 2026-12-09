@@ -1,6 +1,7 @@
 package com.aittest.generation.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -112,17 +113,21 @@ class GenTaskRetryTest {
 
     @ParameterizedTest(name = "{0} 不允许重投")
     @EnumSource(value = TaskStatus.class, names = {"SUCCESS", "CANCELED", "RUNNING", "PENDING"})
-    @DisplayName("非 PARTIAL/FAILED 一律 40901，且不碰 item 表、不改任务")
+    @DisplayName("非 PARTIAL/FAILED 一律 43001（不是 40901），且不碰 item 表、不改任务")
     void retryRejectsStatusThatIsNotRetryable(TaskStatus status) {
         when(genTaskMapper.selectById(TASK_ID)).thenReturn(task(status.code()));
 
         BizException ex = catchThrowableOfType(
                 () -> service.retry(TASK_ID, null, true), BizException.class);
 
-        assertThat(ex.getErrorCode())
-                .as("状态机拒绝用 40901，不能借用 40902（唯一键冲突）或 40001（参数校验）")
-                .isEqualTo(ErrorCode.E_STATE_ILLEGAL);
-        assertThat(ex.getErrorCode().getCode()).isEqualTo(40901);
+        // 43001 E_TASK_NOT_RETRYABLE 是 §8.1 为这个端点预留的码（此前全仓零调用点）。
+        // 用 40901 会把"用户侧前置条件不满足"报成"内部状态机不变式被破坏"，前端文案
+        // 与处置动作都会走错——重试一个 SUCCESS 任务不是系统内部错误。
+        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_TASK_NOT_RETRYABLE);
+        assertThat(ex.getErrorCode().getCode()).isEqualTo(43001);
+        assertThat(ex.getErrorCode().getCode())
+                .as("不能退回 40901：状态机拒绝与'当前不支持重试'是两件事")
+                .isNotEqualTo(40901);
         assertThat(ex.getMessage()).contains(status.label());
         verifyNoInteractions(genTaskItemMapper);
         verify(genTaskMapper, never()).markRetryStarted(any(), any(), anyInt(), anyInt(),
@@ -137,10 +142,40 @@ class GenTaskRetryTest {
         BizException ex = catchThrowableOfType(
                 () -> service.retry(TASK_ID, null, true), BizException.class);
 
-        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_STATE_ILLEGAL);
+        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_TASK_NOT_RETRYABLE);
         // 若只依赖 assertTransition(RUNNING, RUNNING)，它会幂等放行 —— 这条断言就是那次回归的闸门
         assertThat(ex.getMessage()).contains("执行中");
         verifyNoInteractions(genTaskItemMapper);
+    }
+
+    /**
+     * 穷举 6 个任务状态调 {@code retry}，断言<b>没有一条路径产出 40901</b>。
+     *
+     * <p>这是"43001 换掉 40901"这件事的机械证明，不是口头结论：前置的
+     * {@code !from.isRetryable()} 已经在 {@code assertTransition} 之前拦掉全部非可重投状态，
+     * 而剩下能走到状态机的两个状态（PARTIAL/FAILED）恰好就是白名单放行的那两个，
+     * 所以 40901 在 retry 路径上不可达。将来若有人把前置检查删掉、或把白名单收窄，
+     * 这条穷举会立刻红——而不是等到线上用户重试 SUCCESS 任务时看到一句
+     * "非法的任务状态流转：SUCCESS → RUNNING"。</p>
+     */
+    @Test
+    @DisplayName("retry 路径上 40901 不可达（穷举 6 个状态，一律不是 E_STATE_ILLEGAL）")
+    void stateIllegalCodeIsUnreachableOnRetryPath() {
+        for (TaskStatus status : TaskStatus.values()) {
+            when(genTaskMapper.selectById(TASK_ID)).thenReturn(task(status.code()));
+            if (status.isRetryable()) {
+                // 可重投状态会真的往下走，这里让"没有候选"兜住它，避免落到 markRetryStarted
+                when(genTaskItemMapper.selectRetryCandidateIds(TASK_ID, true)).thenReturn(List.of());
+            }
+
+            Throwable thrown = catchThrowable(() -> service.retry(TASK_ID, null, true));
+
+            assertThat(thrown).as("%s 应抛 BizException", status.code())
+                    .isInstanceOf(BizException.class);
+            assertThat(((BizException) thrown).getErrorCode().getCode())
+                    .as("%s 的重投失败不能是 40901（状态机拒绝语义）", status.code())
+                    .isNotEqualTo(40901);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -251,7 +286,7 @@ class GenTaskRetryTest {
     }
 
     @Test
-    @DisplayName("任务行 affected=0（状态被并发改走）→ 40901，让事务回滚而不是留下半截状态")
+    @DisplayName("任务行 affected=0（状态被并发改走）→ 43001，让事务回滚而不是留下半截状态")
     void taskUpdateLosingRaceRollsBack() {
         when(genTaskMapper.selectById(TASK_ID)).thenReturn(task(TaskStatus.PARTIAL.code()));
         when(genTaskItemMapper.selectRetryCandidateIds(TASK_ID, true)).thenReturn(List.of(11L));
@@ -265,8 +300,12 @@ class GenTaskRetryTest {
         BizException ex = catchThrowableOfType(
                 () -> service.retry(TASK_ID, null, true), BizException.class);
 
-        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_STATE_ILLEGAL);
-        assertThat(ex.getMessage()).contains("状态已变更");
+        // 与"状态本来就不支持重试"同一个码：客户端处置动作都是"刷新后再说"，
+        // 分两个码只会让前端多一个分支却没有不同处理。
+        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.E_TASK_NOT_RETRYABLE);
+        assertThat(ex.getMessage())
+                .as("消息要区分'被并发改走'与'本来不支持'，否则用户不知道该刷新还是该等")
+                .contains("并发").contains("刷新");
     }
 
     // ------------------------------------------------------------------

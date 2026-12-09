@@ -300,21 +300,28 @@ public class GenTaskService {
      * @param onlyFailed 未指定 {@code itemIds} 时是否只选 {@code FAILED}
      *                   （{@code false} 表示连 {@code SKIPPED} 一起重投）
      * @return 实际重投的子项数（{@code data.requeued} 的唯一来源）
-     * @throws BizException 任务不存在 {@code 40401}；状态不是 {@code PARTIAL/FAILED} {@code 40901}；
-     *                      子项不属于该任务 / 状态不允许重投 / 选不出任何子项 {@code 40001}
+     * @throws BizException 任务不存在 {@code 40401}；状态不是 {@code PARTIAL/FAILED}（或任务行被
+     *                      并发改走）{@code 43001}；子项不属于该任务 / 状态不允许重投 /
+     *                      选不出任何子项 {@code 40001}
      */
     @Transactional(rollbackFor = Exception.class)
     public int retry(Long taskId, List<Long> itemIds, boolean onlyFailed) {
         GenTask task = require(taskId);
         TaskStatus from = TaskStatus.valueOf(task.getStatus());
-        // 先按 isRetryable() 定点拦一次，再交给状态机——状态机管的是"流转规则"，管不到
-        // "重投"这个动作的语义：RUNNING → RUNNING 在状态机里是幂等放行（多 worker 同时收尾
-        // 需要它），但在重投语义下它等于"往一个正在执行的任务里塞重复子项"，
-        // 会与在跑的 worker 抢同一条 item。所以这一条必须在状态机之前判掉。
+        // 先按 isRetryable() 定点拦一次，再交给状态机——两条理由：
+        // ① 状态机管的是"流转规则"，管不到"重投"这个动作的语义：RUNNING → RUNNING 在状态机里
+        //    是幂等放行（多 worker 同时收尾需要它），但在重投语义下它等于"往一个正在执行的任务里
+        //    塞重复子项"，会与在跑的 worker 抢同一条 item。这一条只能在状态机之前判掉。
+        // ② 错误码分层：40901 表示"你尝试了一次非法的状态流转"（内部不变式被破坏），
+        //    43001 表示"这个任务当前不支持重试"（用户侧前置条件不满足）。重试一个 SUCCESS
+        //    任务不是内部错误，用 40901 会把用户操作问题显示成系统问题。
+        //    43001 是 §8.1 为这个端点预留的码，此前全仓零调用点（不可达即等于没定义）。
         if (!from.isRetryable()) {
-            throw new BizException(ErrorCode.E_STATE_ILLEGAL,
+            throw new BizException(ErrorCode.E_TASK_NOT_RETRYABLE,
                     "只有「部分成功」或「失败」的任务可以重投子项，当前状态：「" + from.label() + "」");
         }
+        // 走到这里 from 必是 PARTIAL/FAILED，白名单必然放行；本行是"状态机是唯一决策点"的
+        // 结构性保证（将来若有人改白名单，这里立刻炸出来），不是可选的装饰。
         TaskStateMachine.assertTransition(from, TaskStatus.RUNNING);
 
         List<Long> targets = isBlank(itemIds)
@@ -350,7 +357,10 @@ public class GenTaskService {
         if (updated <= 0) {
             // 状态在本次重投期间被别的路径改走（并发重投 / 恰好被超时回收）。
             // 抛异常让事务回滚：否则 item 已 PENDING、任务仍是终态，调度器会把它们逐个跳过。
-            throw new BizException(ErrorCode.E_STATE_ILLEGAL, "任务状态已变更，请刷新后重试");
+            // 码仍用 43001 而不是 40901：从客户端看"状态被别人改了，现在不能重试"与
+            // "这个状态本来就不能重试"是同一类，处置动作都是"刷新后再说"。分成两个码
+            // 只会让前端多写一个分支，却没有不同的处理。
+            throw new BizException(ErrorCode.E_TASK_NOT_RETRYABLE, "任务状态已被并发修改，请刷新后重试");
         }
         log.info("[TASK] 子项已重投 taskNo={} 轮次={} 重投={}（失败 {} / 跳过 {}）进度={}%",
                 task.getTaskNo(), intOf(task.getRetryRound()) + 1, requeued,

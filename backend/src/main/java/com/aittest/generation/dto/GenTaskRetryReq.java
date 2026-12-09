@@ -12,10 +12,11 @@ import java.util.List;
  *
  * <p><b>{@code itemIds} 与 {@code onlyFailed} 不是"二选一必须传一个"的关系</b>，
  * 而是"显式清单优先"：给了 {@code itemIds} 就只重投这些（并逐个校验它们可重投），
- * {@code onlyFailed} 被忽略。这与建任务时 {@code unitRefs}/{@code testPointIds} 的
- * 二选一不同——那里两种入参描述的是两种完全不同的任务，混用会产生
- * "这条 item 到底对应什么"的歧义；这里两者描述的是同一个集合的不同来源，
- * 显式清单只是更窄的那个，不存在歧义。</p>
+ * <b>同时传 {@code onlyFailed} 时它被忽略，不做交集</b>。{@code onlyFailed} 回答的是
+ * "没指定清单时按什么条件挑"，一旦用户点名了具体子项，这个筛选条件就没有作用对象了；
+ * 取交集会让"我明明选了这三条，结果只重投了两条"变成一件需要读代码才能解释的事。
+ * 这与建任务时 {@code unitRefs}/{@code testPointIds} 的二选一不同——那里两种入参描述的是
+ * 两种完全不同的任务，混用会产生"这条 item 到底对应什么"的歧义。</p>
  *
  * @param itemIds    指定重投的子项（仅允许 {@code FAILED}/{@code SKIPPED}；空/不传 = 按状态选）
  * @param onlyFailed 未指定 {@code itemIds} 时是否只选 {@code FAILED}（缺省 {@code true}；

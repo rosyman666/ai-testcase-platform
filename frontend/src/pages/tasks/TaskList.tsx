@@ -100,7 +100,9 @@ export default function TaskList(): JSX.Element {
           variant="error"
           title="加载失败"
           description="请检查网络或后端服务是否已启动"
-          action={<Button onClick={() => refetch()}>重试</Button>}
+          // 叫「重新加载」而不是「重试」：任务详情页有个「重投失败项」，
+          // 两个"重试"在同一模块里指两件事，点错一次就多发一次模型调用
+          action={<Button onClick={() => refetch()}>重新加载</Button>}
         />
       ) : tasks.length === 0 ? (
         <EmptyState

@@ -106,6 +106,44 @@ export interface GenTaskCancelResult {
   [key: string]: unknown;
 }
 
+/**
+ * 重投失败子项入参。对应 `GenTaskRetryReq`（`POST /api/tasks/{id}/retry`，§4.2 #28）。
+ *
+ * ⚠️ **整个 body 可以整体省略**，省略等价于 `{onlyFailed: true}`：
+ * 后端把"没传 body"与"传了空对象"归一到同一个分支（`req == null || req.onlyFailedOrDefault()`）。
+ * "把失败的再跑一遍"是这个端点的主用法，要求前端必须显式带 `{"onlyFailed":true}`
+ * 才能用，只会给最常用的调用方式多一个失败面。
+ *
+ * ⚠️ **`itemIds` 与 `onlyFailed` 同时传时，前者优先、不做交集**：
+ * 一旦用户点名了具体子项，`onlyFailed` 这个"筛选条件"就没有作用对象了。
+ * 取交集会让"我明明选了这三条，结果只重投了两条"变成一件需要读代码才能解释的事。
+ * （与建任务时 `unitRefs`/`testPointIds` 的二选一不同：那里两种入参描述的是两种完全
+ * 不同的任务，混用会产生"这条 item 到底对应什么"的歧义。）
+ *
+ * ⚠️ **ID 一律是字符串**：后端 `List<Long>` 的入参经全局 `ToStringSerializer` 的对称配置
+ * 反序列化接受字符串形态，与 `GenTaskVO.taskId` 同口径，不要写 `number`。
+ */
+export interface GenTaskRetryReq {
+  /** 指定重投的子项 ID（仅允许 `FAILED`/`SKIPPED`；不传 = 按状态筛） */
+  itemIds?: string[];
+  /** 未指定 `itemIds` 时是否只选 `FAILED`（缺省 `true`；传 `false` 表示连 `SKIPPED` 一起重投） */
+  onlyFailed?: boolean;
+}
+
+/**
+ * 重投出参。
+ *
+ * ⚠️ `requeued` 是**实际**重投成功的条数，不是"请求里点了几条"：
+ * 后端靠两条 `UPDATE` 的 affected rows 说话（不是先 SELECT 再 UPDATE），
+ * 因此两个请求同时重投同一批时，后到的那次拿到 0 条，会直接返回 `40001`
+ * 「没有可重投的子项」而**不是**返回 `{requeued: 0}`。前端不要写
+ * "0 条也算成功"的分支——那个分支永远不会被走到，只会让 40001 的处理被跳过。
+ */
+export interface GenTaskRetryResult {
+  /** 实际被重新置为待执行的子项条数（> 0） */
+  requeued: number;
+}
+
 // ==================== 状态码联合 ====================
 
 /** 任务状态（6 个，**没有 SKIPPED**）。`TaskStatus.java` 的全部常量。 */

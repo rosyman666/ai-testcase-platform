@@ -209,13 +209,14 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 | GET | `/api/metrics/overview` | 概览：生成数、采纳率、编辑率、驳回率、成本、耗时分位 |
 | GET | `/api/metrics/{acceptance,reject-reasons,cost,quality}` | 趋势 / 驳回分布 / 成本 / 质量 |
 
-完整契约见 [docs/01-architecture.md](docs/01-architecture.md) §4。
+完整契约见 [docs/02-api.md](docs/02-api.md)（**实现态**，49 个端点逐条列出入参/出参/错误码）与 [docs/01-architecture.md](docs/01-architecture.md) §4（设计意图与偏差记录）。
 
 ## 文档索引
 
 | 文档 | 内容 |
 |---|---|
 | [docs/01-architecture.md](docs/01-architecture.md) | 系统架构、17 张表 ER 设计、接口契约、指标口径、任务分解与验收标准、实施偏差记录 |
+| [docs/02-api.md](docs/02-api.md) | **接口契约（实现态）**：49 个端点的入参/出参/错误码、SSE 帧格式、枚举速查、前端调用纪律 |
 | [docs/06-incremental-prd-t09-t11.md](docs/06-incremental-prd-t09-t11.md) | 用例导出 + 指标看板的增量需求 |
 | [docs/07-incremental-design-t09-t11.md](docs/07-incremental-design-t09-t11.md) | 对应的增量设计（端点契约、零值分层、文件清单） |
 | [docs/JOURNAL.md](docs/JOURNAL.md) | 开发日志：每一步做了什么、为什么这么做、踩了什么坑 |
@@ -225,7 +226,7 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 ## 开发约定
 
 - **统一响应体**：所有接口返回 `{code, message, data, traceId}`，`data` 字段始终存在（可为 `null`），不靠 HTTP 状态码区分业务成败。
-- **ID 序列化**：Long 型主键统一序列化为 JSON 字符串（超出 JS 安全整数范围），前端对应字段声明为 `string`，参与计算时显式 `Number(...)`。
+- **ID 序列化**：Long 型主键统一序列化为 JSON 字符串（超出 JS 安全整数范围），前端对应字段声明为 `string`。**例外是 `PageResult.total`——它显式序列化为数字**，分页体里的 `total` / `totalPages` 都是 `number`，别按同一套处理。
 - **数据库变更**：只通过 Flyway 迁移脚本，不手改线上表结构。
 - **错误码**：五段式编号——`40xxx` 参数与鉴权（含 `409xx` 冲突）、`42xxx` 文档与生成、`43xxx` 任务状态、`50xxx` 上游模型与内部错误。新增错误码必须同时在文档登记。
 - **前端测试**：本地验证请用 `npx vitest run --no-file-parallelism`。部分受限环境（沙箱拦截写临时目录）下并行跑会抛 `EPERM` 并导致整个测试文件被跳过，此时虽然用例全过但退出码为 1——这是环境限制，不是用例失败。仓库目前未接入 CI；接入时建议对「测试文件数」加下限断言，让「少收集」变成硬失败而不是靠人肉核对。

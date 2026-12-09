@@ -55,10 +55,11 @@ class ProdCredentialGuardTest {
     @DisplayName("prod 缺任一必填项即拒绝启动，且消息点名缺的是哪一个")
     void rejectsWhenAnyKeyMissing() {
         MockEnvironment env = envWith("prod");
-        assertThatThrownBy(() -> guardWith(Map.of("AUTH_TOKEN_SECRET", "secret")).postProcessEnvironment(env, null))
-                .as("只缺 DB_PASSWORD 时必须拒绝，且不能把两个都报成缺失")
+        Map<String, String> external = Map.of("AUTH_TOKEN_SECRET", "secret");
+        assertThatThrownBy(() -> guardWith(external).postProcessEnvironment(env, null))
+                .as("账号与口令都缺时必须拒绝，且按顺序点名，不能只报一个")
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("缺少必需的外部注入项：DB_PASSWORD");
+                .hasMessageContaining("缺少必需的外部注入项：DB_USERNAME, DB_PASSWORD");
     }
 
     @Test
@@ -66,19 +67,21 @@ class ProdCredentialGuardTest {
     void treatsBlankAsMissing() {
         MockEnvironment env = envWith("prod");
         Map<String, String> external = new HashMap<>();
+        external.put("DB_USERNAME", "root");
         external.put("DB_PASSWORD", "   ");
         external.put("AUTH_TOKEN_SECRET", "secret");
         assertThatThrownBy(() -> guardWith(external).postProcessEnvironment(env, null))
                 .as("空字符串会让 Spring 占位符解析成功，但连库必然失败——必须在这里拦住")
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("DB_PASSWORD");
+                .hasMessageContaining("缺少必需的外部注入项：DB_PASSWORD");
     }
 
     @Test
-    @DisplayName("prod 两项齐全则放行")
+    @DisplayName("prod 三项齐全则放行")
     void allowsWhenAllPresent() {
         MockEnvironment env = envWith("prod");
-        Map<String, String> external = Map.of("DB_PASSWORD", "pwd", "AUTH_TOKEN_SECRET", "secret");
+        Map<String, String> external = Map.of(
+                "DB_USERNAME", "app", "DB_PASSWORD", "pwd", "AUTH_TOKEN_SECRET", "secret");
         assertThatCode(() -> guardWith(external).postProcessEnvironment(env, null))
                 .as("凭据齐全时不应干扰启动")
                 .doesNotThrowAnyException();

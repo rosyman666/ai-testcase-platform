@@ -6,11 +6,12 @@
 #   scripts/init-demo.sh              # 建库 + 启动后端（前台，Ctrl-C 退出）
 #   scripts/init-demo.sh --no-start   # 只做建库与前置检查，不启动
 #
-# demo 数据的位置与开关（第二批交付的内容，本脚本已按它预留）：
+# demo 数据的位置与开关：
 #   backend/src/main/resources/db/demo/*.sql  +  application-demo.yml
 #   两者同时存在时，脚本会自动带上 demo profile，让 Flyway 把 demo 数据一起迁进去。
 #   只存在其中之一时不带——半套配置比不带更危险：迁移脚本找不到、或 profile 空转，
 #   都会让"数据没进来"变成静默结果。
+#   不带 demo 也能登录能跑全链路（业务迁移自带默认账号与字典），只是看板全 0。
 # =============================================================================
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
@@ -18,7 +19,7 @@ NO_START=0
 for arg in "$@"; do
     case "$arg" in
         --no-start) NO_START=1 ;;
-        -h|--help) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "未知参数：$arg（可用：--no-start / --help）" ;;
     esac
 done

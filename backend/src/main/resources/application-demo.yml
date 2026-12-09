@@ -1,0 +1,20 @@
+# =============================================================================
+# demo profile：把演示数据接进 Flyway
+#
+# 只在显式激活 `demo` 时才生效（`SPRING_PROFILES_ACTIVE=dev,demo` 或
+# `scripts/init-demo.sh` 自动探测）。dev / test / prod 的行为完全不受影响——
+# 生产库永远不该被灌入演示数据，这条边界靠 profile 而不是靠"记得别开"。
+#
+# 为什么用 V100 而不是 V8：
+#   demo 数据的版本号必须与业务迁移彻底隔开。若沿用顺序号（V8），下一个真实的
+#   结构变更就只能是 V9，而 V100 之后还有 900 个空号可用——demo 数据将来加多少批
+#   都不会顶到业务迁移的号段上。Flyway 按版本号升序执行，V100 一定排在 V7 之后。
+#
+# 为什么放在 classpath:db/demo 而不是 db/migration：
+#   业务迁移目录被 validate-on-migrate 严格校验（checksum 一旦锁死就不能改）。
+#   demo 数据是"会随演示需求反复调整"的东西，混进同一目录会让每次调整都变成
+#   "改历史迁移"，只能靠 clean 重建。分目录之后，改 demo 数据不影响业务迁移的校验。
+# =============================================================================
+spring:
+  flyway:
+    locations: classpath:db/migration,classpath:db/demo

@@ -35,7 +35,7 @@ import org.springframework.core.env.ConfigurableEnvironment;
 public class ProdCredentialGuard implements EnvironmentPostProcessor {
 
     /** 生产必须由外部注入的键。缺任意一个都不许启动。 */
-    static final List<String> REQUIRED_KEYS = List.of("DB_PASSWORD", "AUTH_TOKEN_SECRET");
+    static final List<String> REQUIRED_KEYS = List.of("DB_USERNAME", "DB_PASSWORD", "AUTH_TOKEN_SECRET");
 
     /** prod profile 名。 */
     private static final String PROD_PROFILE = "prod";
@@ -75,7 +75,8 @@ public class ProdCredentialGuard implements EnvironmentPostProcessor {
         throw new IllegalStateException("prod profile 缺少必需的外部注入项：" + String.join(", ", missing)
                 + "。生产凭据只认部署环境注入的环境变量或 -D 系统属性，不读取工作目录的 .env"
                 + "（那是本地开发用的，已被 .gitignore 忽略，部署机上不应存在）。"
-                + "请 export 上述变量后重启，例如：export DB_PASSWORD=****** AUTH_TOKEN_SECRET=******");
+                + "请 export 上述变量后重启，例如："
+                + "export DB_USERNAME=****** DB_PASSWORD=****** AUTH_TOKEN_SECRET=******");
     }
 
     /**

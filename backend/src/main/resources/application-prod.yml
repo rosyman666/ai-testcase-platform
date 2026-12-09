@@ -18,13 +18,17 @@
 # =============================================================================
 spring:
   datasource:
-    username: ${DB_USERNAME:root}
-    # 不写默认值：占位符解析不到即启动失败，这是刻意的
+    # 本节不允许出现任何 `${KEY:默认值}`（§8.8 ③）：生产环境缺配置必须启动失败，
+    # 而不是静默降级到"本地能跑"的默认值。账号与口令都靠外部注入。
+    username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
     hikari:
       pool-name: AiTestHikariPool
-      maximum-pool-size: ${DB_POOL_SIZE:20}
-      minimum-idle: ${DB_POOL_MIN_IDLE:5}
+      # 池参数写成字面量而不是 ${KEY:20}：调优值缺省时有合理默认是正常的，
+      # 但它一旦写成占位符就必须外部提供，属于把"可调项"误做成"必填项"。
+      # 要改就改这里，不要加回占位符。
+      maximum-pool-size: 20
+      minimum-idle: 5
       connection-timeout: 10000
       idle-timeout: 600000
       max-lifetime: 1800000

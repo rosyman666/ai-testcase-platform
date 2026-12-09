@@ -15,13 +15,20 @@ import com.aittest.common.enums.TaskStatus;
  * <p><b>合法流转</b>（终态见 {@link TaskStatus#isTerminal()}）：</p>
  * <pre>
  *   PENDING ──► RUNNING ──► SUCCESS
- *      │           │   ├──► PARTIAL
- *      │           │   ├──► FAILED
+ *      │           │   ├──► PARTIAL ──► RUNNING（重投失败子项）
+ *      │           │   ├──► FAILED  ──► RUNNING（重投失败子项）
  *      │           │   └──► CANCELED
  *      └───────────┴──────► CANCELED
  * </pre>
  * 注意 {@code PENDING → CANCELED} 是合法的：任务刚建出来还没被认领就能取消。
  * 反过来 {@code SUCCESS → RUNNING} 之类一律非法，包括"终态之间互跳"。
+ *
+ * <p><b>为什么只有 PARTIAL/FAILED 两条终态出边被放开</b>：它们是"可重试终态"
+ * （{@link TaskStatus#isRetryable()}）——子项跑完了，但有失败项可以重投（§4.2 #28）。
+ * {@code SUCCESS} 与 {@code CANCELED} 也是终态，但它们的出边必须继续拒绝：
+ * 前者重投等于白花钱重算已有产出，后者是用户主动放弃，系统不得把它"复活"。
+ * 所以这里不能用"删掉终态判断"的方式放开，只能把这两条边作为<b>显式白名单</b>——
+ * 删掉那份判断会把 SUCCESS/CANCELED 的 8 条非法出边一起放行，且没有任何报错。</p>
  *
  * <p><b>{@code CANCELED} 只能由用户显式触发</b>，其它终态是系统判定的结果。
  * 把两者混在一起（比如超时也算 CANCELED）会让"用户主动放弃"与"系统判定失败"
@@ -44,6 +51,12 @@ public final class TaskStateMachine {
     public static void assertTransition(TaskStatus from, TaskStatus to) {
         if (from == to) {
             // 幂等：已是目标状态，视为合法（多 worker 同时收尾时不报错）
+            return;
+        }
+        // 重试白名单：PARTIAL/FAILED 是"可重试终态"，允许回到 RUNNING 重跑剩余子项。
+        // 必须在 isTerminal() 拦截之前判——它俩 isTerminal() 为 true，否则这条边永远走不到。
+        // 白名单只认这一条边：PARTIAL → SUCCESS / FAILED → SUCCESS 之类仍走下面的拒绝分支。
+        if (from.isRetryable() && to == TaskStatus.RUNNING) {
             return;
         }
         if (from.isTerminal()) {

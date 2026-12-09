@@ -25,7 +25,9 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -73,6 +75,12 @@ public class GenTaskService {
 
     /** 超时回收写进 item 的中文说明（非空，NOT NULL 列）。 */
     private static final String DEADLINE_ERROR_MSG = "任务超过截止时间，未完成子项已置为失败";
+
+    /** item 状态：失败（可重投）。 */
+    private static final String ITEM_FAILED = "FAILED";
+
+    /** item 状态：已跳过（取消时置位；重投时是否纳入由 {@code onlyFailed} 决定）。 */
+    private static final String ITEM_SKIPPED = "SKIPPED";
 
     /**
      * 子项批量插入遇到死锁时的最大尝试次数（含首次）。
@@ -256,6 +264,170 @@ public class GenTaskService {
                 .eq(GenTaskItem::getTaskId, taskId)
                 .eq(GenTaskItem::getStatus, "SKIPPED"));
         return n == null ? 0 : n.intValue();
+    }
+
+    /**
+     * 重投失败/跳过的子项：{@code PARTIAL}/{@code FAILED} → {@code RUNNING}
+     * （{@code POST /api/tasks/{id}/retry}，§4.2 #28）。
+     *
+     * <p><b>为什么这不是"加个端点"</b>：重投要同时做对四件事，任何一件漏掉都会以
+     * "接口 200、文案正常、用户看到的却是错的"形式出现——</p>
+     * <ol>
+     *   <li><b>重置 {@code deadline_at}</b>：不重置的话，一个创建超过 30 分钟的任务
+     *       重投后立刻被 {@code recycleExpiredTasks} 判超时（它扫
+     *       {@code deadline_at < now AND status IN ('PENDING','RUNNING')}）。</li>
+     *   <li><b>{@code attempts} 归零、{@code next_run_at} 回到 now</b>：不归零则跑满 3 次的 item
+     *       重投后一次都跑不了；不回到 now 则要等旧的退避时刻，最长一分钟没动静。</li>
+     *   <li><b>计数与时间戳自洽</b>：{@code done_items}/{@code failed_items} 扣减、{@code progress}
+     *       重算、{@code finished_at} 清空、{@code error_code} 清空。少一项就会看到
+     *       "已完成的任务还在跑"或"进度 100% 却重新执行"。</li>
+     *   <li><b>并发安全</b>：两个请求同时点重投，只有一次该生效；另一个必须得到
+     *       {@code 40001 没有可重投的子项}，而不是"成功重投 0 条"。</li>
+     * </ol>
+     *
+     * <p><b>为什么整个过程放在一个事务里</b>：item 重投与任务计数修正必须同生共死。
+     * 只改 item 不改任务，会话里就留下"子项已 {@code PENDING}、任务还是终态"的半截状态——
+     * 调度器会认领这些 item，worker 一看任务已终态又把它们逐个置 {@code SKIPPED}，
+     * 计数与进度彻底漂掉，且没有任何一处报错。</p>
+     *
+     * <p><b>状态流转必须过状态机</b>：{@code PARTIAL/FAILED → RUNNING} 是 §3.3 已画的两条边，
+     * 由 {@link TaskStateMachine#assertTransition} 校验，不直接写 SQL 绕过它。
+     * {@code SUCCESS}（重算已有产出＝白花钱）与 {@code CANCELED}（用户主动放弃）的
+     * 出边仍然一律拒绝。</p>
+     *
+     * @param taskId     任务
+     * @param itemIds    指定重投的子项（只允许 {@code FAILED}/{@code SKIPPED}）；空/未传 = 按状态选
+     * @param onlyFailed 未指定 {@code itemIds} 时是否只选 {@code FAILED}
+     *                   （{@code false} 表示连 {@code SKIPPED} 一起重投）
+     * @return 实际重投的子项数（{@code data.requeued} 的唯一来源）
+     * @throws BizException 任务不存在 {@code 40401}；状态不是 {@code PARTIAL/FAILED} {@code 40901}；
+     *                      子项不属于该任务 / 状态不允许重投 / 选不出任何子项 {@code 40001}
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int retry(Long taskId, List<Long> itemIds, boolean onlyFailed) {
+        GenTask task = require(taskId);
+        TaskStatus from = TaskStatus.valueOf(task.getStatus());
+        // 先按 isRetryable() 定点拦一次，再交给状态机——状态机管的是"流转规则"，管不到
+        // "重投"这个动作的语义：RUNNING → RUNNING 在状态机里是幂等放行（多 worker 同时收尾
+        // 需要它），但在重投语义下它等于"往一个正在执行的任务里塞重复子项"，
+        // 会与在跑的 worker 抢同一条 item。所以这一条必须在状态机之前判掉。
+        if (!from.isRetryable()) {
+            throw new BizException(ErrorCode.E_STATE_ILLEGAL,
+                    "只有「部分成功」或「失败」的任务可以重投子项，当前状态：「" + from.label() + "」");
+        }
+        TaskStateMachine.assertTransition(from, TaskStatus.RUNNING);
+
+        List<Long> targets = isBlank(itemIds)
+                ? genTaskItemMapper.selectRetryCandidateIds(taskId, onlyFailed)
+                : requireRetryableSubset(taskId, itemIds);
+        if (targets.isEmpty()) {
+            throw new BizException(ErrorCode.E_PARAM_INVALID, "没有可重投的子项");
+        }
+
+        // 与 create() 同口径：一律用注入的 Clock，不碰 LocalDateTime.now()。
+        // 这样 deadline_at 能写成"恰好等于 now + 30 分钟"的等值断言，而不是区间断言。
+        LocalDateTime now = LocalDateTime.now(clock);
+        // 按状态发两条 UPDATE 并各自取 affected rows：拆分是必需的——SKIPPED 计入
+        // done_items 却不算 failed_items，一条语句只能给出总数。两条都靠 affected rows
+        // 说话（不是先 SELECT 再 UPDATE），因此两个请求同时重投同一批时，后到的那次
+        // 两条都拿到 0，可以被准确识别成"没有可重投的子项"。
+        int failedRequeued = genTaskItemMapper.requeueForRetry(taskId, targets, ITEM_FAILED, now);
+        int skippedRequeued = genTaskItemMapper.requeueForRetry(taskId, targets, ITEM_SKIPPED, now);
+        int requeued = failedRequeued + skippedRequeued;
+        if (requeued <= 0) {
+            // 什么都不改就返回：把 affected=0 当成功，用户会以为重投生效了（页面却毫无变化）。
+            throw new BizException(ErrorCode.E_PARAM_INVALID, "没有可重投的子项");
+        }
+
+        int total = intOf(task.getTotalItems());
+        // done_items 的定义是"已完成 item 数（含成功与失败）"，被重投的 item 两种状态都是已完成，
+        // 所以整体扣 requeued；failed_items 只扣 FAILED 那部分，否则 SKIPPED 也会被当成失败减掉。
+        int done = Math.max(0, intOf(task.getDoneItems()) - requeued);
+        int failed = Math.max(0, intOf(task.getFailedItems()) - failedRequeued);
+        int progress = total <= 0 ? 0 : Math.min(100, (int) Math.round(done * 100.0 / total));
+        int updated = genTaskMapper.markRetryStarted(taskId, from.code(), done, failed, progress,
+                now.plusMinutes(DEADLINE_MINUTES));
+        if (updated <= 0) {
+            // 状态在本次重投期间被别的路径改走（并发重投 / 恰好被超时回收）。
+            // 抛异常让事务回滚：否则 item 已 PENDING、任务仍是终态，调度器会把它们逐个跳过。
+            throw new BizException(ErrorCode.E_STATE_ILLEGAL, "任务状态已变更，请刷新后重试");
+        }
+        log.info("[TASK] 子项已重投 taskNo={} 轮次={} 重投={}（失败 {} / 跳过 {}）进度={}%",
+                task.getTaskNo(), intOf(task.getRetryRound()) + 1, requeued,
+                failedRequeued, skippedRequeued, progress);
+        return requeued;
+    }
+
+    /**
+     * 校验用户显式指定的子项是否都能重投，返回去重后的列表。
+     *
+     * <p><b>逐个点名而不只报"有非法子项"</b>：重投是按 id 批量的，用户/前端无从知道
+     * 是哪一条被拒；一条"参数错误"会让人把整批重新挑一遍，最后还是同一个错。</p>
+     *
+     * <p>{@code SUCCESS} 不许重投（白花钱重算已有产出）、{@code RUNNING} 不许重投
+     * （会与正在跑的 worker 抢同一条 item）、{@code PENDING} 本来就在队列里（重投无意义）。</p>
+     *
+     * @param taskId  任务
+     * @param itemIds 用户指定的子项
+     * @return 去重后的子项 id（保持传入顺序）
+     * @throws BizException 子项不存在 / 不属于该任务 / 状态不允许重投 {@code 40001}
+     */
+    private List<Long> requireRetryableSubset(Long taskId, List<Long> itemIds) {
+        List<Long> distinct = new ArrayList<>();
+        for (Long id : itemIds) {
+            if (id != null && !distinct.contains(id)) {
+                distinct.add(id);
+            }
+        }
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        List<GenTaskItem> rows = genTaskItemMapper.selectList(Wrappers.<GenTaskItem>lambdaQuery()
+                .in(GenTaskItem::getId, distinct));
+        Map<Long, GenTaskItem> byId = new HashMap<>();
+        for (GenTaskItem row : rows) {
+            byId.put(row.getId(), row);
+        }
+        for (Long id : distinct) {
+            GenTaskItem row = byId.get(id);
+            if (row == null || !taskId.equals(row.getTaskId())) {
+                throw new BizException(ErrorCode.E_PARAM_INVALID,
+                        "子项 " + id + " 不属于该任务，不能重投");
+            }
+            if (!ITEM_FAILED.equals(row.getStatus()) && !ITEM_SKIPPED.equals(row.getStatus())) {
+                throw new BizException(ErrorCode.E_PARAM_INVALID,
+                        "子项 " + id + " 的状态为「" + itemStatusLabel(row.getStatus())
+                                + "」，只有失败或已跳过的子项可以重投");
+            }
+        }
+        return distinct;
+    }
+
+    /**
+     * 子项状态的中文名（仅用于 {@code 40001} 的提示文案，不参与任何判断）。
+     *
+     * @param status 状态码
+     * @return 中文名；未知码原样返回
+     */
+    private static String itemStatusLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case "PENDING" -> "排队中";
+            case "RUNNING" -> "执行中";
+            case "SUCCESS" -> "成功";
+            case "FAILED" -> "失败";
+            case "SKIPPED" -> "已跳过";
+            default -> String.valueOf(status);
+        };
+    }
+
+    /** 集合为 null / 空（含只含 null 的情况由 {@link #requireRetryableSubset} 兜底）。 */
+    private static boolean isBlank(List<Long> values) {
+        return values == null || values.isEmpty();
+    }
+
+    /** {@code Integer} 列安全取 int（历史行可能为 null，不让它变成 NPE）。 */
+    private static int intOf(Integer value) {
+        return value == null ? 0 : value;
     }
 
     /**

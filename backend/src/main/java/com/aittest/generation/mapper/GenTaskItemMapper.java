@@ -156,4 +156,55 @@ public interface GenTaskItemMapper extends BaseMapper<GenTaskItem> {
      * @return 去重后的 task id（可能为空——理论上不会，但空列表要跳过更新）
      */
     List<Long> selectTaskIdsByItemIds(@Param("itemIds") List<Long> itemIds);
+
+    /**
+     * 选出某任务下<b>可重投</b>的子项 id（{@code POST /api/tasks/{id}/retry} 未指定
+     * {@code itemIds} 时用）。
+     *
+     * <p><b>为什么不在 service 里用 wrapper 拼</b>：这条语句的 {@code status} 集合随
+     * {@code onlyFailed} 变化，而"哪些状态可重投"是<b>数据层约定</b>（与
+     * {@link #requeueForRetry} 的 {@code WHERE} 必须是同一个口径），写在 XML 里两份
+     * 判断挨着放，改一处忘另一处时至少能一眼看出来。{@code ORDER BY id} 让重投顺序
+     * 与任务创建顺序一致，便于复现。</p>
+     *
+     * @param taskId     任务
+     * @param onlyFailed {@code true} 只选 {@code FAILED}；{@code false} 连 {@code SKIPPED} 一起选
+     * @return 可重投的 item id（按 id 升序）；没有则返回空列表
+     */
+    List<Long> selectRetryCandidateIds(@Param("taskId") Long taskId,
+                                       @Param("onlyFailed") boolean onlyFailed);
+
+    /**
+     * 把一个子项重投回队列：{@code FAILED}/{@code SKIPPED} → {@code PENDING}。
+     *
+     * <p><b>为什么按 {@code status} 参数分两次调用（而不是一条
+     * {@code status IN ('FAILED','SKIPPED')}）</b>：调用方要用"实际重投了几条"回填
+     * {@code gen_task.failed_items}，而 {@code SKIPPED} 计入 {@code done_items} 却
+     * <b>不计入</b> {@code failed_items}。一条语句只能给出总数，两类的拆分就丢了；
+     * 而"先 SELECT 再 UPDATE"会在两次并发重投之间产生竞态。按状态各发一条，
+     * 两条都靠 {@code affected rows} 说话，既拿到拆分又不引入读-改-写窗口。</p>
+     *
+     * <p><b>{@code attempts} 必须归零</b>：不归零的话，已经跑满 3 次的 item 重投后
+     * 第一次执行就被 {@code GenTaskWorker} 判为"到顶"直接置 FAILED——
+     * 用户点了重试，看到的却是立刻又失败一次。</p>
+     *
+     * <p><b>{@code next_run_at} 必须回到 now</b>：它是认领比较基准，残留旧的退避时刻
+     * （{@code min(60, 2^attempts)} 秒后）会让"点了重试没反应"持续最长一分钟。</p>
+     *
+     * <p><b>{@code prompt_tokens}/{@code completion_tokens}/{@code cost_micro} 刻意不清零</b>：
+     * 它们是<b>累计成本</b>，重投前那几次调用是真的花了钱的；清零会让成本看板
+     * （§4.2 #46）少算这部分支出，且无法从任何地方还原。
+     * {@code case_count} 同样保留——失败 item 的产出本来就是 0，没有清零的意义。</p>
+     *
+     * @param taskId  任务（与 {@code itemIds} 交叉校验，防越权改别人的子项）
+     * @param itemIds 待重投的子项
+     * @param status  本次要重投的状态：{@code FAILED} 或 {@code SKIPPED}（{@code WHERE} 的一部分，
+     *                也是并发抢占点——两个请求同时重投同一批时，后到的那次 affected = 0）
+     * @param nowUtc  当前时刻（UTC，应用侧算，SQL 里不求当前时间）
+     * @return 实际重投条数（0 表示这批 item 已不是 {@code status} 状态，被别的请求抢走了）
+     */
+    int requeueForRetry(@Param("taskId") Long taskId,
+                        @Param("itemIds") List<Long> itemIds,
+                        @Param("status") String status,
+                        @Param("nowUtc") LocalDateTime nowUtc);
 }

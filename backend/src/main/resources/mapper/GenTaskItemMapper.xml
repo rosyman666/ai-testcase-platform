@@ -113,4 +113,49 @@
             #{it}
         </foreach>
     </select>
+
+    <!-- 重投（#28）选候选：未指定 itemIds 时按状态挑。
+         status 集合与下方 requeueForRetry 的 WHERE 必须同口径 —— 否则会出现
+         "选中了但改不动"（affect=0 → 报'没有可重投的子项'）这种自相矛盾的结果。
+         ORDER BY id 让重投顺序与创建顺序一致，便于复现。 -->
+    <select id="selectRetryCandidateIds" resultType="java.lang.Long">
+        SELECT id
+          FROM gen_task_item
+         WHERE task_id = #{taskId}
+           AND status IN
+        <choose>
+            <when test="onlyFailed">('FAILED')</when>
+            <otherwise>('FAILED', 'SKIPPED')</otherwise>
+        </choose>
+         ORDER BY id
+    </select>
+
+    <!-- 重投（#28）：FAILED/SKIPPED → PENDING。
+         · 按 status 分两次调用（不是 status IN (...)）：调用方要拿"实际重投了几条 FAILED"
+           去回填 gen_task.failed_items，而 SKIPPED 计入 done_items 却不算 failed。
+         · task_id 也进 WHERE：防越权改到别的任务的子项（service 侧虽已校验，SQL 再兜一层）。
+         · 不改 C 端可见的业务时间列 created_at/updated_at（后者由 ON UPDATE 自动写）。
+         · 不清零 prompt_tokens/completion_tokens/cost_micro：累计成本，钱已经花掉了；
+         · 不清零 case_count：失败 item 的产出本来就是 0。
+         · next_run_at 必须回到 nowUtc —— 它是认领比较基准，残留旧退避时刻会让
+           "点了重试没反应"持续到旧退避到期。 -->
+    <update id="requeueForRetry">
+        UPDATE gen_task_item
+           SET status      = 'PENDING',
+               attempts    = 0,
+               next_run_at = #{nowUtc},
+               error_code  = '',
+               error_msg   = '',
+               worker_id   = '',
+               started_at  = NULL,
+               finished_at = NULL,
+               latency_ms  = 0,
+               degraded    = 0
+         WHERE task_id = #{taskId}
+           AND status = #{status}
+           AND id IN
+        <foreach collection="itemIds" item="it" open="(" separator="," close=")">
+            #{it}
+        </foreach>
+    </update>
 </mapper>

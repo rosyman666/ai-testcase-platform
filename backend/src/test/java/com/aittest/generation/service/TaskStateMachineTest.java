@@ -35,7 +35,10 @@ class TaskStateMachineTest {
                 Arguments.of(TaskStatus.RUNNING, TaskStatus.SUCCESS),
                 Arguments.of(TaskStatus.RUNNING, TaskStatus.PARTIAL),
                 Arguments.of(TaskStatus.RUNNING, TaskStatus.FAILED),
-                Arguments.of(TaskStatus.RUNNING, TaskStatus.CANCELED));
+                Arguments.of(TaskStatus.RUNNING, TaskStatus.CANCELED),
+                // §4.2 #28：两条重试边，PARTIAL/FAILED 是"可重试终态"
+                Arguments.of(TaskStatus.PARTIAL, TaskStatus.RUNNING),
+                Arguments.of(TaskStatus.FAILED, TaskStatus.RUNNING));
     }
 
     /** 非法流转表：含终态互跳、终态回跑、跨级跳转。 */
@@ -49,10 +52,12 @@ class TaskStateMachineTest {
                 Arguments.of(TaskStatus.SUCCESS, TaskStatus.FAILED),
                 Arguments.of(TaskStatus.PARTIAL, TaskStatus.SUCCESS),
                 Arguments.of(TaskStatus.PARTIAL, TaskStatus.FAILED),
+                Arguments.of(TaskStatus.PARTIAL, TaskStatus.CANCELED),
                 Arguments.of(TaskStatus.FAILED, TaskStatus.SUCCESS),
-                Arguments.of(TaskStatus.FAILED, TaskStatus.RUNNING),
+                Arguments.of(TaskStatus.FAILED, TaskStatus.PARTIAL),
                 Arguments.of(TaskStatus.CANCELED, TaskStatus.PENDING),
-                Arguments.of(TaskStatus.CANCELED, TaskStatus.RUNNING));
+                Arguments.of(TaskStatus.CANCELED, TaskStatus.RUNNING),
+                Arguments.of(TaskStatus.CANCELED, TaskStatus.SUCCESS));
     }
 
     @ParameterizedTest(name = "{0} → {1} 合法")
@@ -83,6 +88,61 @@ class TaskStateMachineTest {
     void sameStateIsIdempotent(TaskStatus status) {
         assertThatCode(() -> TaskStateMachine.assertTransition(status, status))
                 .doesNotThrowAnyException();
+    }
+
+    /**
+     * 穷举全部 30 条（6×6−6）流转，逐条比对"应该合法"与"实际合法"。
+     *
+     * <p><b>为什么不能用参数表代替</b>：参数表只列到人想到的组合。本轮为了放开重试边，
+     * 最容易犯的错是"把 {@code if (from.isTerminal()) throw} 整段删掉"——那样
+     * {@code SUCCESS → RUNNING}、{@code CANCELED → SUCCESS} 等会一起被放行，
+     * 而参数表若是漏列某条，测试依旧全绿。穷举把"只有白名单里那条边"变成可证明的性质。</p>
+     */
+    @Test
+    @DisplayName("穷举 6×6 流转矩阵：除白名单外，任何终态出边都必须抛 40901")
+    void everyTransitionMatchesWhitelist() {
+        for (TaskStatus from : TaskStatus.values()) {
+            for (TaskStatus to : TaskStatus.values()) {
+                boolean expectedLegal = expectedLegal(from, to);
+                String label = from.code() + " → " + to.code();
+                if (expectedLegal) {
+                    assertThatCode(() -> TaskStateMachine.assertTransition(from, to))
+                            .as("%s 应合法", label)
+                            .doesNotThrowAnyException();
+                } else {
+                    BizException ex = assertThrows(BizException.class,
+                            () -> TaskStateMachine.assertTransition(from, to), label);
+                    assertThat(ex.getErrorCode())
+                            .as("%s 应抛 40901", label)
+                            .isEqualTo(ErrorCode.E_STATE_ILLEGAL);
+                }
+            }
+        }
+    }
+
+    /**
+     * 状态机的期望语义（白名单的唯一定义处，测试侧）。
+     *
+     * <p>与生产代码 {@code TaskStateMachine.assertTransition} 独立书写，<b>不调用它</b>——
+     * 否则"实现改了、期望也跟着改"，这条穷举就退化成恒等式。</p>
+     *
+     * @param from 当前状态
+     * @param to   目标状态
+     * @return 期望是否合法
+     */
+    private static boolean expectedLegal(TaskStatus from, TaskStatus to) {
+        if (from == to) {
+            return true;
+        }
+        return switch (from) {
+            case PENDING -> to == TaskStatus.RUNNING || to == TaskStatus.CANCELED;
+            case RUNNING -> to == TaskStatus.SUCCESS || to == TaskStatus.PARTIAL
+                    || to == TaskStatus.FAILED || to == TaskStatus.CANCELED;
+            // 可重试终态：唯一出边是回 RUNNING 重投失败子项
+            case PARTIAL, FAILED -> to == TaskStatus.RUNNING;
+            // SUCCESS：重算等于白花钱；CANCELED：用户主动放弃，系统不得复活
+            case SUCCESS, CANCELED -> false;
+        };
     }
 
     @Test

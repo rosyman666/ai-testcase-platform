@@ -70,4 +70,30 @@
            AND deadline_at &lt; #{nowUtc}
            AND status IN ('PENDING', 'RUNNING')
     </select>
+
+    <!-- 重投（#28）：PARTIAL/FAILED → RUNNING，并修正计数/轮次/截止时间/错误信息。
+         一条语句写完，不拆成"读出来改完再写回"：8 个 worker 的 bumpCounters 是
+         = col + n 的原子累加，读-改-写会互相覆盖。
+         · status = #{fromStatus} 是并发守卫：两条重投同时进来，后者 affect=0，
+           调用方据此回滚 —— 否则计数会被扣两次。
+         · deadline_at 必须重置：selectExpiredTaskIds 扫的是 deadline_at < now 且
+           status IN ('PENDING','RUNNING')，任务一重投就变 RUNNING，旧 deadline 会让
+           一个创建超过 30 分钟的任务在下一次回收时（60s 内）立刻超时失败。
+         · finished_at 清 NULL：任务又在跑了，详情页不该还挂着"完成时间"。
+         · error_code/error_msg 清空：上一轮的失败原因不能跟着进下一轮。
+         · started_at 不动：它记的是"第一次开始执行"，重投不是第一次。 -->
+    <update id="markRetryStarted">
+        UPDATE gen_task
+           SET status       = 'RUNNING',
+               retry_round  = retry_round + 1,
+               finished_at  = NULL,
+               error_code   = '',
+               error_msg    = '',
+               deadline_at  = #{deadlineAt},
+               done_items   = #{doneItems},
+               failed_items = #{failedItems},
+               progress     = #{progress}
+         WHERE id = #{id}
+           AND status = #{fromStatus}
+    </update>
 </mapper>

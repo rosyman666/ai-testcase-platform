@@ -12,6 +12,7 @@ import com.aittest.common.enums.TaskStatus;
 import com.aittest.generation.domain.GenTask;
 import com.aittest.generation.dto.GenTaskCreateReq;
 import com.aittest.generation.dto.GenTaskItemVO;
+import com.aittest.generation.dto.GenTaskRetryReq;
 import com.aittest.generation.dto.GenTaskVO;
 import com.aittest.generation.service.GenTaskService;
 import com.aittest.generation.service.ProgressPublisher;
@@ -37,18 +38,21 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  * 任务接口：创建、查询、列表、逐 item 明细、取消、SSE 订阅。
  *
  * <p><b>端点清单</b>（T05 补齐 {@code GET /api/tasks} 与 {@code GET /api/tasks/{id}/items}，
- * 见 §4.2 #25/#27）：</p>
+ * §4.2 #25/#27；{@code POST /api/tasks/{id}/retry} 见 §4.2 #28）：</p>
  * <pre>
  * POST /api/tasks                 创建（立即返回 taskId，验收①）
  * GET  /api/tasks                 分页列表（scene/status/docId 可选过滤）
  * GET  /api/tasks/{id}            任务详情
  * GET  /api/tasks/{id}/items      逐 item 明细（T07-3 验收⑥ 的唯一数据源）
+ * POST /api/tasks/{id}/retry      重投失败子项（仅 PARTIAL/FAILED 可用）
  * POST /api/tasks/{id}/cancel     取消
  * GET  /api/tasks/{id}/stream     SSE 订阅
  * </pre>
- * <p>{@code POST /api/tasks/{id}/retry} 在 §4.2 有编号但<b>本批未实现</b>：它要把
- * {@code FAILED} item 重置回 {@code PENDING} 并回滚 {@code done_items}/{@code produced_items}
- * 两个计数，属于状态机回退，风险高于收益，也不是 T07-3 的验收项。</p>
+ * <p>{@code POST /api/tasks/{id}/retry} 曾长期标注"本批未实现"——它需要状态机回退
+ * （{@code PARTIAL/FAILED → RUNNING}）+ item 级重投 + 计数回滚 + deadline 重置，
+ * 任一环缺失都会以"接口成功、用户看到的却是错的"呈现。现在四件事都落在
+ * {@code GenTaskService#retry} 里，本类只负责把可选 body 归一成
+ * {@code (itemIds, onlyFailed)}，<b>不在这里做状态判断</b>——状态判断只在状态机里有一份。</p>
  *
  * <p><b>SSE 端点的鉴权在这里做，不走 {@code AuthInterceptor}</b>（§4.3）：
  * 浏览器的 {@code EventSource} <b>无法自定义请求头</b>，只能把 token 放查询串，
@@ -173,6 +177,33 @@ public class GenTaskController {
     @GetMapping("/{id}/items")
     public ApiResponse<List<GenTaskItemVO>> items(@PathVariable("id") Long id) {
         return ApiResponse.ok(genTaskService.listItems(id));
+    }
+
+    /**
+     * 重投失败/跳过的子项（§4.2 #28）：{@code PARTIAL}/{@code FAILED} → {@code RUNNING}。
+     *
+     * <p><b>请求体可选</b>（{@code required = false}）：不带 body 等价于
+     * {@code {onlyFailed: true}}——"把失败的再跑一遍"就是这个端点的主用法，
+     * 强制前端拼一个 body 只会让最常用的调用多一个失败面。body 为 {@code null} 时
+     * 不能 NPE，也不能把它当成 {@code false}（那会连 {@code SKIPPED} 一起重投）。</p>
+     *
+     * <p><b>{@code data.requeued} 是"实际重投了几条"</b>，来自 {@code UPDATE} 的 affected rows，
+     * 不是"打算重投几条"。并发重投同一批时后到的那次会得到 {@code 40001 没有可重投的子项}，
+     * 而不是 {@code requeued: 0}——后者会让用户以为已经生效。</p>
+     *
+     * @param id  任务 ID
+     * @param req 入参（可空：{@code itemIds} / {@code onlyFailed}）
+     * @return {@code {requeued}}
+     */
+    @PostMapping("/{id}/retry")
+    public ApiResponse<Map<String, Object>> retry(@PathVariable("id") Long id,
+                                                  @Valid @RequestBody(required = false) GenTaskRetryReq req) {
+        boolean onlyFailed = req == null || req.onlyFailedOrDefault();
+        List<Long> itemIds = req == null ? null : req.itemIds();
+        int requeued = genTaskService.retry(id, itemIds, onlyFailed);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("requeued", requeued);
+        return ApiResponse.ok(data);
     }
 
     /**

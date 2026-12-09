@@ -111,4 +111,43 @@ public interface GenTaskMapper extends BaseMapper<GenTask> {
      * @return 超时任务 id
      */
     List<Long> selectExpiredTaskIds(@Param("nowUtc") LocalDateTime nowUtc);
+
+    /**
+     * 重投失败子项后把任务拉回 {@code RUNNING}，并一次性修正计数、轮次、截止时间与错误信息
+     * （{@code POST /api/tasks/{id}/retry}，§4.2 #28）。
+     *
+     * <p><b>为什么 {@code deadline_at} 必须重置</b>：它是"创建后 30 分钟"，
+     * 而 {@link #selectExpiredTaskIds} 每 60s 扫 {@code deadline_at < now AND status IN
+     * ('PENDING','RUNNING')}。任务一重投就变 {@code RUNNING}，若 deadline 还是旧的，
+     * 一个创建超过 30 分钟的任务<b>下一次回收就跑</b>——用户看到的是"点了重试，任务立刻超时失败"，
+     * 而所有日志都显示重投成功了。这里统一重置为 {@code now + 30 分钟}，与建任务同口径
+     * （{@code GenTaskService.DEADLINE_MINUTES}）。</p>
+     *
+     * <p><b>为什么 {@code finished_at} 要清成 NULL</b>：任务重新在跑，详情页却还挂着一个
+     * "完成时间"，前端会按它渲染成"已完成"。{@code error_code}/{@code error_msg} 同理清空——
+     * 上一轮的失败原因不能跟着进下一轮，否则任务明明在跑却带着一句"有 3 条子项失败"。</p>
+     *
+     * <p><b>为什么计数是"写绝对值"而不是 {@code = col - n}</b>：减多少取决于"实际重投了几条
+     * FAILED / 几条 SKIPPED"，而后者是调用方从上一条 UPDATE 的 {@code affected rows} 拿到的；
+     * 写死 {@code -n} 会把 SKIPPED 也从 {@code failed_items} 里减掉。调用方在一处算好传进来，
+     * 且本语句带 {@code status = #{fromStatus}} 守卫（终态才能重投），并发重投不会二次扣减。</p>
+     *
+     * <p><b>{@code progress} 由调用方按 {@code done_items * 100 / total_items} 算好传入</b>：
+     * 与 {@code ProgressPublisher.refreshProgressField} 同一口径（四舍五入、上限 100、
+     * 分母 0 返回 0）。写在这里会变成第二套公式，列表页和详情页的百分比迟早对不上。</p>
+     *
+     * @param id         任务
+     * @param fromStatus 重投前的状态（{@code PARTIAL}/{@code FAILED}，作为并发守卫）
+     * @param doneItems  新的 {@code done_items}（已扣掉本次重投的条数）
+     * @param failedItems 新的 {@code failed_items}（只扣 FAILED 的那部分）
+     * @param progress   新的进度百分比（0-100）
+     * @param deadlineAt 新的截止时间（{@code now + 30 分钟}）
+     * @return 更新条数（0 = 状态已被别的路径改走，调用方必须回滚而不是当成功）
+     */
+    int markRetryStarted(@Param("id") Long id,
+                         @Param("fromStatus") String fromStatus,
+                         @Param("doneItems") int doneItems,
+                         @Param("failedItems") int failedItems,
+                         @Param("progress") int progress,
+                         @Param("deadlineAt") LocalDateTime deadlineAt);
 }

@@ -210,7 +210,7 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 
 ## 主要端点
 
-共 49 个端点，覆盖 12 个 Controller。几个核心的：
+共 50 个端点，覆盖 12 个 Controller。几个核心的：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -226,14 +226,14 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 | GET | `/api/metrics/overview` | 概览：生成数、采纳率、编辑率、驳回率、成本、耗时分位 |
 | GET | `/api/metrics/{acceptance,reject-reasons,cost,quality}` | 趋势 / 驳回分布 / 成本 / 质量 |
 
-完整契约见 [docs/02-api.md](docs/02-api.md)（**实现态**，49 个端点逐条列出入参/出参/错误码）与 [docs/01-architecture.md](docs/01-architecture.md) §4（设计意图与偏差记录）。
+完整契约见 [docs/02-api.md](docs/02-api.md)（**实现态**，50 个端点逐条列出入参/出参/错误码）与 [docs/01-architecture.md](docs/01-architecture.md) §4（设计意图与偏差记录）。
 
 ## 文档索引
 
 | 文档 | 内容 |
 |---|---|
 | [docs/01-architecture.md](docs/01-architecture.md) | 系统架构、17 张表 ER 设计、接口契约、指标口径、任务分解与验收标准、实施偏差记录 |
-| [docs/02-api.md](docs/02-api.md) | **接口契约（实现态）**：49 个端点的入参/出参/错误码、SSE 帧格式、枚举速查、前端调用纪律 |
+| [docs/02-api.md](docs/02-api.md) | **接口契约（实现态）**：50 个端点的入参/出参/错误码、SSE 帧格式、枚举速查、前端调用纪律 |
 | [docs/03-runbook.md](docs/03-runbook.md) | **运行手册**：启动与自检、错误码处置表、故障排查、手工修数据的时区陷阱、只能跑真实 MySQL 的清单 |
 | [docs/04-design-notes.md](docs/04-design-notes.md) | **关键设计决策**：四大难点各按「问题→方案→取舍→量化结果」四段式写清，数字均可复核 |
 | [docs/06-incremental-prd-t09-t11.md](docs/06-incremental-prd-t09-t11.md) | 用例导出 + 指标看板的增量需求 |

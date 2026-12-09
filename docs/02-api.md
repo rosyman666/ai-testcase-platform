@@ -98,7 +98,7 @@
 | `42001` | `E_DOC_PARSE_FAILED` | 文档解析失败 | 200 | `reparse` 解析失败；文档已软删时 `message` = "文档已删除，请重新上传" | 看 `message`；**`upload` 不会返这个码**（见 §3.3） |
 | `42002` | `E_DOC_UNSUPPORTED` | 不支持的文件格式或文件超出大小限制 | 200 | 上传扩展名不在白名单、文件为空、超 20MB | 换文件；**连行都不建**，无 `data` |
 | `42003` | `E_DOC_NOT_PARSED` | 文档尚未解析完成 | 200 | 文档未 `PARSED` 就发起生成 | 等解析完成 |
-| `43001` | `E_TASK_NOT_RETRYABLE` | 当前任务状态不支持重试 | 200 | 非 `PARTIAL`/`FAILED` 任务重试 | 预留码：`#28 retry` **尚未交付**，当前不可达 |
+| `43001` | `E_TASK_NOT_RETRYABLE` | 当前任务状态不支持重试 | 200 | 对非 `PARTIAL`/`FAILED` 任务调 `retry`；或任务态在重投期间被并发改走（`message` = "任务状态已被并发修改，请刷新后重试"） | 刷新任务详情后再判断按钮可用性。**与 `40901` 不是一回事**：`40901` 是"这次状态流转非法"（内部不变式），`43001` 是"这个任务当前不支持重试"（用户侧前置条件） |
 | `43002` | `E_TASK_DEADLINE` | 任务已超时，请重新发起 | 200 | 任务超 deadline | 重新发起 |
 | `44001` | `E_RESULT_PARSE_FAILED` | 执行结果文件解析失败 | 200 | XML 语法错、CSV 某行 `status` 非法 | `message` 带行号；**不复用 `40001`**，因为失败的是文件内容不是表单字段，展示位置在导入弹窗 |
 | `44002` | `E_RESULT_UNSUPPORTED` | 不支持的执行结果文件格式，仅支持 JUnit XML 与 CSV | 200 | 导入非 xml/csv | 换文件；**不复用 `42002`**，两个入口不同页面 |
@@ -174,7 +174,7 @@
 
 ## 2. 端点索引
 
-共 **49 个** = 48 个 REST + 1 个 SSE。其中 46 个来自 §4.2 设计表（45 REST + 1 SSE），**3 个是设计表未列的**（编号列标 ✚）。
+共 **50 个** = 49 个 REST + 1 个 SSE。其中 47 个来自 §4.2 设计表（46 REST + 1 SSE），**3 个是设计表未列的**（编号列标 ✚）。
 
 > 编号列直接用 **§4.2 的端点编号**，方便与设计文档互跳；`✚` 表示设计表里没有这一条。**编号不连续是正常的**——`#28`、`#48` 未交付（见 §5）。
 
@@ -209,6 +209,7 @@
 | 24 | 任务 | GET | `/api/tasks` | 需要 | 任务分页 |
 | 25 | 任务 | GET | `/api/tasks/{id}` | 需要 | 任务详情（**无 tokens/cost**） |
 | 26 | 任务 | GET | `/api/tasks/{id}/items` | 需要 | 逐 item 明细（**不分页**） |
+| 28 | 任务 | POST | `/api/tasks/{id}/retry` | 需要 | 重投失败/跳过的子项（**原地重投，不新建任务**） |
 | 29 | 任务 | POST | `/api/tasks/{id}/cancel` | 需要 | 取消任务 |
 | 27 | 任务 | **GET** | `/api/tasks/{id}/stream` | `?token=` | **SSE** 进度流 |
 | 30 | 用例 | GET | `/api/cases` | 需要 | 用例分页（**仅 3 个筛选**） |
@@ -230,7 +231,7 @@
 | 46 | 指标 | GET | `/api/metrics/cost` | 需要 | 成本三视角 |
 | 47 | 指标 | GET | `/api/metrics/quality` | 需要 | 质量三指标 |
 
-**设计表里有、实现里没有的 2 个**：`POST /api/tasks/{id}/retry`（#28，主动延后）、`GET /api/metrics/execution`（#48，待 T10 数据）。见 §5。
+**设计表里有、实现里没有的 1 个**：`GET /api/metrics/execution`（#48，待 T10 数据）。见 §5。
 
 ---
 
@@ -509,7 +510,7 @@
 
 > **会产生真实费用**（`ai.provider=openai-compatible` 时），页面上必须给出提示。它**不落库、不改任何业务表**，只产生一条 `llm_call_log`（与正式调用同一条记账路径）。
 
-### 3.6 任务（6 + SSE）
+### 3.6 任务（7 + SSE）
 
 #### `POST /api/tasks`
 
@@ -559,6 +560,33 @@
 无 body。响应 `data` = `{ "skipped": 3 }`（被跳过的未认领 item 数）。
 
 语义：**不中断正在执行的 item 的当前调用**，只是不再认领新 item。对 `SUCCESS` 任务 → `40901`。
+
+#### `POST /api/tasks/{id}/retry`
+
+**整个 body 可省略**，省略等价于 `{ "onlyFailed": true }`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `itemIds` | `string[]` | 无 | 指定要重投的子项。**必须属于该任务**，且只允许 `FAILED` / `SKIPPED`；`SUCCESS` 与 `RUNNING` 一律拒绝 |
+| `onlyFailed` | `boolean` | `true` | 未给 `itemIds` 时的筛选条件。`false` 表示 `FAILED` + `SKIPPED` 一起重投 |
+
+响应 `data` = `{ "requeued": 2 }`，是**实际重投的条数**。
+
+> **`itemIds` 与 `onlyFailed` 同时传时，前者优先、不做交集。** `onlyFailed` 回答的是"没指定清单时按什么条件挑"，一旦点名了具体子项，筛选条件就没有作用对象；取交集会让"我选了这三条、只重投了两条"变成需要读代码才能解释的事。
+
+**只允许 `PARTIAL` / `FAILED`**，其余状态 → `43001`。这是设计 §3.3 状态图里那两条 `PARTIAL/FAILED → RUNNING: 重试失败项` 的边；`SUCCESS` 与 `CANCELED` **仍然不可重投**（它们的出边在状态机里依旧非法）。
+
+**副作用**（一次调用会改两张表，同一事务）：
+
+- `gen_task`：`status` → `RUNNING`、`retry_round` + 1、`finished_at` / `error_code` / `error_msg` 清空、`deadline_at` **重置为 now + 30 分钟**、`failed_items` 与 `done_items` 相应扣减、`progress` 重算
+- `gen_task_item`：被选中的行 `status` → `PENDING`、`attempts` → 0、`next_run_at` → now、`error_code` / `error_msg` / `worker_id` / `started_at` / `finished_at` 清空、`latency_ms` 与 `degraded` 归零
+- **刻意不清零**：`prompt_tokens` / `completion_tokens` / `cost_micro` / `case_count`——重投前那几次调用是真花了钱的，清零会让成本看板少算
+
+> **`deadline_at` 必须重置**，否则一个创建超过 30 分钟的任务一点重试就会被 `recycleExpiredTasks` 判超时（它的筛选条件是 `deadline_at < now AND status IN ('PENDING','RUNNING')`，而重投后状态正好是 `RUNNING`）。
+
+**并发**：两个请求同时重投同一批时，后到的返回 `40001`（没有可重投的子项），**不是**成功 0 条——否则前端会显示"重投成功"却什么都没发生。
+
+**不推 SSE 事件**：任务进入终态时 `SseEmitter` 已 close，此刻推给谁都没人收。前端在重投成功后必须**重新订阅** `GET /api/tasks/{id}/stream`，否则页面会停在"已失败"不动。
 
 #### `GET /api/tasks/{id}/stream`（SSE）
 
@@ -812,11 +840,15 @@
 
 | 字段 | 口径 |
 |---|---|
-| `firstPassRate` | `count(attempts=1 AND status='SUCCESS') / total_items` |
+| `firstPassRate` | `count(attempts=1 AND status='SUCCESS' AND task.retry_round=0) / total_items` |
 | `parseFailRate` | `count(error_code LIKE 'E_LLM_PARSE%') / count(llm_call_log)` |
 | `p50Ms` / `p95Ms` | `gen_task_item.latency_ms` 的 p50/p95（**不用 avg**） |
 | `generateSuccessRate` | 生成成功率（附赠项） |
 | `totalItems` / `totalCalls` | 两个分母，便于前端展示"样本量太小"的提示 |
+
+> **`firstPassRate` 里的 `retry_round=0` 不是笔误。** 人工重投会把 item 的 `attempts` 归零，第二轮一次成功又变成 `attempts=1`，不排除就会把"跑了 5 次才成功"记成"首次通过"。代价是**同一任务里第一轮就成功的子项也被一起排除**（`retry_round` 是任务级不是子项级），这是刻意偏保守。所以用户会看到"我明明有 6 条一次就成，为什么显示 4"——答案是那 2 条属于被重投过的任务（`D-70`）。
+>
+> **分母 `totalItems` 与 `generateSuccessRate` 不受此影响**：被重投过的任务仍计入分母，最终成功了也仍算生成成功。只有"首次通过"这一项要排除它们。
 
 数据源仅 `gen_task_item` + `llm_call_log`，**不依赖 T10 执行结果**。
 
@@ -891,10 +923,11 @@ Accept: text/event-stream
 
 | # | 端点 | 状态 | 原因 | 前端当前行为 |
 |---|---|---|---|---|
-| #28 | `POST /api/tasks/{id}/retry` | **未交付** | 主动延后 | `api/task.ts#retryTask` 已写好，调用会得 **404**。**UI 层应禁用重试按钮并提示"待交付"**，避免用户点到。端点补上后此函数即刻可用，不需改代码 |
 | #48 | `GET /api/metrics/execution` | **未交付** | 待 T10 数据；表在 V1 已建但 0 行 | 看板不出现该 Tab |
 
-两个都是**刻意的**，不是遗漏：`retry` 缺的是"item 级重投"的状态机语义（当前 cancel 只做"不再认领"），`metrics/execution` 缺的是数据——交付即空态，且不满足任何一条验收。
+`#28 POST /api/tasks/{id}/retry` 已交付（见 §3.6），原先登记的"缺 item 级重投状态机语义"已随 §3.3 那两条 `PARTIAL/FAILED → RUNNING` 边落地而闭合。
+
+`metrics/execution` 是**刻意的**，不是遗漏：交付即空态，且不满足任何一条验收。
 
 ---
 

@@ -942,6 +942,6 @@ Accept: text/event-stream
 |---|---|
 | `01-architecture.md` §4.2 | 端点表的设计意图（含本文档已订正的偏差） |
 | `01-architecture.md` §8.1 | 统一响应体、错误码、HTTP 状态码策略的设计原文 |
-| `01-architecture.md` §11.1 | `D-01`~`D-68` 全部实施偏差的登记与裁决 |
+| `01-architecture.md` §11.1 | `D-01`~`D-69` 全部实施偏差的登记与裁决 |
 | `03-runbook.md` | 每个错误码的处置动作、手工修数据、只能跑真实 MySQL 的清单 |
 | `frontend/src/types/*.ts` | 前端侧的类型声明（已按实现修正过，可作二次校验） |

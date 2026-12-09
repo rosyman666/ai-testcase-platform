@@ -12,29 +12,30 @@ sequenceDiagram
     participant OA as OpenAiCompatibleProvider
     participant SP as StructuredOutputParser
     participant DP as DegradePolicy
-    participant CS as CaseService
+    participant CS as CaseGenerateHandler
     participant PUB as ProgressPublisher
     participant DB as MySQL
 
-    U->>FE: 选文档 + 模板 + 模型，点"生成"
+    U->>FE: 选文档 + 场景 + 模型，点"生成"（模板由 scene 决定，界面上没有"选模板"）
     FE->>TC: POST /api/tasks
-    TC->>GS: create(docId, templateCode, provider, model)
+    TC->>GS: create(scene, docId, provider, model, unitRefs|testPointIds)
+    Note over TC,GS: scene 必填，缺了直接 40001；unitRefs 与 testPointIds 二选一
     GS->>DB: 校验 doc.parse_status=PARSED，否则 42003
     GS->>DB: select test_point where doc_id=? and status=ACTIVE
     GS->>DB: insert gen_task(status=PENDING, total_items=N, deadline_at=now+30min)
     GS->>DB: insert gen_task_item x N
     GS-->>TC: taskId
-    TC-->>FE: code=0, data={taskId}
+    TC-->>FE: code=0, data={taskId, taskNo}
     FE->>FE: router.push(/tasks/{id}) → useTaskStream(taskId)
 
     FE->>TC: GET /api/tasks/{id}/stream?token=xxx
     TC->>TC: TokenService.verify(token)
     TC->>PUB: register(taskId, emitter)
-    PUB->>DB: 重建快照（count by status）
+    PUB->>DB: snapshotOf(taskId)：从 DB 现读 gen_task 行（不是 count）
     PUB-->>FE: event snapshot {status:PENDING,progress:0}
     PUB-->>FE: event heartbeat（每 20s）
 
-    loop 调度循环 每 2s
+    loop 调度循环 每 500ms（@Scheduled fixedDelay=500）
         SCH->>DB: select PENDING 且 next_run_at<=now FOR UPDATE SKIP LOCKED
         SCH->>WK: executor.submit(run(itemId))
     end
@@ -44,11 +45,11 @@ sequenceDiagram
     OR->>DB: select prompt_template(code=case_generate, is_active=1)
     OR->>OR: render(api_spec, test_point, categories, few_shot)
     OR->>RT: chat(request, timeoutSec=60)
-    RT->>OA: POST /v1/chat/completions (response_format=json_schema)
+    RT->>OA: POST /v1/chat/completions (response_format=json_object)
     alt 上游 5xx / 429 / 超时
         OA-->>RT: LlmException(retryable=true)
-        RT->>OA: 指数退避重试 500ms→1s→2s（+jitter）
-        RT-->>OR: 仍失败 → LlmException(E_LLM_UPSTREAM)
+        Note over RT,OA: provider 层**不自动重试**：重试与退避由编排层统一决定
+        RT-->>OR: 上抛 LlmException（带 retryable 与真实码）
     else 正常返回
         OA-->>RT: LlmResponse{content, usage, latencyMs}
         RT-->>OR: LlmResponse
@@ -56,35 +57,39 @@ sequenceDiagram
     OR->>DB: insert llm_call_log(attempt_no, tokens, cost_micro, status)
 
     OR->>SP: parse(content, testcase.schema.json)
-    alt 校验通过
+    alt 校验通过（含本地 JsonRepairer 去围栏/尾逗号）→ NORMAL
         SP-->>OR: List of CaseDTO
     else JSON 坏 或 schema 不合规
         SP-->>OR: Failure(reason)
-        OR->>DP: decide(attemptNo, failure)
-        DP-->>OR: RETRY_WITH_REPAIR
-        OR->>OA: chat(case_repair 模板 + 原输出 + 校验错误)，temperature 递减
-        OR->>SP: parse again（最多 3 轮）
-        alt 3 轮仍失败
-            DP-->>OR: DEGRADE_LOOSE
-            OR->>OR: 宽松解析：正则抠 title/expected，缺字段补默认值
-            OR->>DB: insert test_case(status=DRAFT, confidence=0.5)
-            OR->>DB: update item(SUCCESS, 标记 degraded=true)
+        loop 返修，最多 2 轮（MAX_REPAIR_ROUNDS=2，合计 3 次调用）
+            OR->>OA: chat(case_repair：原输出 + 归一化校验错误 + 主模板 schema 原文)
+            Note over OR,OA: 温度与 generate 同值（不调到 0）：靠"看到具体错误后改对"
+            OR->>SP: parse again
+        end
+        alt 返修后合规 → REPAIRED（degraded=0, confidence=1.000）
+            SP-->>OR: List of CaseDTO
+        else 2 轮用完仍不合规但部分元素合规 → LENIENT
+            OR->>OR: 逐元素筛选，只保住合规元素（一条都不合规 → handler 判 FAILED）
         end
     end
+    Note over OR: 被 max_tokens 截断时**不返修**，直接进 LENIENT（本地闭合数组是确定性动作）
+    OR->>DP: decide(localRepaired, truncated, responseDegraded, ...)
+    DP-->>OR: Verdict{level: NORMAL|REPAIRED|LENIENT, reason}
 
-    OR->>CS: saveCases(taskItemId, dtos) 事务内
-    CS->>DB: insert test_case x K (status=DRAFT, prompt_version, model, content_hash)
-    OR-->>WK: ItemResult{K, tokens, cost, latency}
+    OR-->>WK: GenerationResult{items, degraded, confidence, tokens, cost, latency}
+    WK->>CS: CaseGenerateHandler：幂等 upsert（testCaseMapper.upsertBatch）+ 裁掉多余 seq_no
+    CS->>DB: insert/update test_case x K (status=DRAFT, prompt_version, model, content_hash)
     WK->>DB: update item SUCCESS + 汇总
     WK->>PUB: publishProgress(taskId)
-    PUB->>DB: update gen_task done_items+1, success_items+1, progress
+    PUB->>DB: update gen_task done_items+1, success_items+1（progress 列**不写**，只在终态落一次）
     PUB-->>FE: event progress {done:7, total:20, progress:35}
     PUB-->>FE: event item {itemId, status:SUCCESS, caseCount:4}
 
     Note over WK,DB: 全部 item 达终态后
     WK->>DB: TaskStateMachine 汇总 → SUCCESS / PARTIAL / FAILED
     WK->>PUB: publishDone(taskId)
-    PUB-->>FE: event done {summary:{success:18,failed:2,totalCases:71,costMicro:123456}}
+    PUB-->>FE: event done = 完整 snapshot {status,progress,done,total,success,failed,produced,errorCode…}
+    Note over PUB,FE: **没有 summary 子对象**，也没有 totalCases/totalCostMicro/avgLatencyMs（见 D-47）
     PUB->>PUB: emitter.complete() 并从注册表移除
 
     U->>FE: 打开评审看板
@@ -93,5 +98,5 @@ sequenceDiagram
     U->>FE: 驳回 + 选原因"预期结果不明确"
     FE->>TC: POST /api/cases/{id}/review {action:REJECT, rejectReasonCode:EXPECT_UNCLEAR}
     TC->>DB: insert case_review + update test_case.status=REJECTED
-    TC-->>FE: {status:REJECTED}
+    TC-->>FE: 完整 TestCaseVO（含 status=REJECTED），前端就地替换该行
     Note over DB: 这条 review 记录就是评估指标的标注数据源

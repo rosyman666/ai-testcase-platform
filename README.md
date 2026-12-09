@@ -145,7 +145,23 @@ scripts/reset-db.sh --yes            # 跳过确认（演示前重置）
 APP_PORT=18080 scripts/init-demo.sh  # 换端口
 ```
 
-> 换端口用 `APP_PORT` 而不是 `SERVER_PORT`：`pom.xml` 给 `mvn spring-boot:run` 锁了 `-Dserver.port=${app.port}`，系统属性优先级高于环境变量，`SERVER_PORT` 在这个入口下**不生效**（打包产物 `java -jar` 才用 `SERVER_PORT`）。
+> **换端口用 `APP_PORT` 而不是 `SERVER_PORT`**：`pom.xml` 给 `mvn spring-boot:run` 锁了 `-Dserver.port=${app.port}`，系统属性优先级高于环境变量，`SERVER_PORT` 在这个入口下**不生效**（打包产物 `java -jar` 才用 `SERVER_PORT`）。
+
+**启动后两条自检**（都过了才算真的起来了）：
+
+```bash
+# 1. 业务健康检查：期望 status=UP 且 dbOk=true
+curl -s --noproxy '*' http://localhost:8080/api/health
+
+# 2. 时区自检：期望 0（配置正确时这条 WARN 不该出现）
+grep -c '\[TZ-GUARD\]' <启动日志>
+```
+
+> 第 2 条要**反向验证一次**才有意义：把 JDBC URL 里的 `forceConnectionTimeZoneToSession` 删掉重启，`grep -c` **期望 ≥1**（会打出 `[TZ-GUARD] session.time_zone=SYSTEM expected=+00:00 ...`），验完改回去。
+>
+> 因为 `TimezoneGuard` 本身只是一条 `log.warn`——**日志级别一旦把它压掉，"有时区自检"就退化成"有个类叫 TimezoneGuard"，比没有更危险**。所以 `application-prod.yml` 里 `logging.level.root: WARN` 是允许的下限，`com.aittest: INFO` 保证业务日志仍可见，且**不得新增 `logback-spring.xml` 之外的日志配置去覆盖级别**。
+>
+> `curl` 必须带 `--noproxy '*'`：设了 `http_proxy` 的机器上，`curl` 会把 localhost 请求也发给代理。
 
 ### 手动四步（等价流程）
 
@@ -218,6 +234,7 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 | [docs/01-architecture.md](docs/01-architecture.md) | 系统架构、17 张表 ER 设计、接口契约、指标口径、任务分解与验收标准、实施偏差记录 |
 | [docs/02-api.md](docs/02-api.md) | **接口契约（实现态）**：49 个端点的入参/出参/错误码、SSE 帧格式、枚举速查、前端调用纪律 |
 | [docs/03-runbook.md](docs/03-runbook.md) | **运行手册**：启动与自检、错误码处置表、故障排查、手工修数据的时区陷阱、只能跑真实 MySQL 的清单 |
+| [docs/04-design-notes.md](docs/04-design-notes.md) | **关键设计决策**：四大难点各按「问题→方案→取舍→量化结果」四段式写清，数字均可复核 |
 | [docs/06-incremental-prd-t09-t11.md](docs/06-incremental-prd-t09-t11.md) | 用例导出 + 指标看板的增量需求 |
 | [docs/07-incremental-design-t09-t11.md](docs/07-incremental-design-t09-t11.md) | 对应的增量设计（端点契约、零值分层、文件清单） |
 | [docs/JOURNAL.md](docs/JOURNAL.md) | 开发日志：每一步做了什么、为什么这么做、踩了什么坑 |

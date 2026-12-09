@@ -131,7 +131,7 @@ grep -c '\[TZ-GUARD\]' <启动日志>
 ### 2.2 健康检查
 
 ```bash
-curl -s http://localhost:8080/api/health
+curl -s --noproxy '*' http://localhost:8080/api/health
 ```
 
 ```json
@@ -139,6 +139,10 @@ curl -s http://localhost:8080/api/health
 ```
 
 `status=UP` 且 `dbOk=true` 才算通过。**`DEGRADED` 时 HTTP 仍是 200**，别按状态码判。
+
+> **`--noproxy '*'` 不是可有可无的**：机器上设了 `http_proxy` / `https_proxy` 环境变量时，`curl` 会把 `localhost` 的请求也发给代理，结果是连不上或拿到代理的错误页。`scripts/_lib.sh` 的健康检查也带了同样的参数——两处都是刻意加的。
+>
+> **两个健康端点别混**：`scripts/init-demo.sh` 轮询的是 `/actuator/health`（Actuator 原生，返回 `{"status":"UP"}`），人工核对业务状态用 `/api/health`（返回 `dbOk` / `provider` / `model`）。后者是业务接口，白名单放行、不鉴权。
 
 ### 2.3 数据库连接与迁移
 

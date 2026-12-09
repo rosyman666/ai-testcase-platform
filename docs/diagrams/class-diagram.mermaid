@@ -1,3 +1,5 @@
+%% 核心协作关系图（不是全量类清单：DTO / VO / Mapper / Controller 未逐一列出）
+%% 方法签名以代码为准；若与代码不一致，以代码为准并回改本图
 classDiagram
     direction LR
 
@@ -28,9 +30,16 @@ classDiagram
 
     class LlmProviderRouter {
         -Map~String,LlmProvider~ providers
-        -List~String~ fallbackChain
-        +LlmProvider route(String providerName, String model)
-        +LlmResponse chatWithFallback(LlmRequest request)
+        +LlmProvider resolve()
+        +LlmProvider resolve(String providerName)
+        +String providerName()
+        +void warnOnUnsupportedFallback()
+    }
+
+    class LoggingLlmProvider {
+        -LlmProviderRouter router
+        -LlmCallLogMapper ledger
+        +LlmResponse chat(LlmRequest request)
     }
 
     class LlmRequest {
@@ -159,11 +168,13 @@ classDiagram
 
     %% ===== 任务引擎 =====
     class GenTaskService {
-        +GenTask create(GenTaskCreateReq req)
-        +void retryFailed(Long taskId, List~Long~ itemIds)
-        +void cancel(Long taskId)
-        +GenTaskVO detail(Long taskId)
-        -List~GenTaskItem~ splitItems(GenTask task, List~TestPoint~ points)
+        +Long create(TaskScene scene, Long docId, String provider, String model, List~String~ unitRefs, List~Long~ testPointIds)
+        +int cancel(Long taskId)
+        +List~Long~ claimBatch(int limit, String workerId)
+        +List~Long~ recycleExpiredTasks(LocalDateTime nowUtc)
+        +GenTask require(Long taskId)
+        +PageResult~GenTaskVO~ page(String scene, String status, Long docId, PageQuery query)
+        +List~GenTaskItemVO~ listItems(Long taskId)
     }
 
     class GenTaskDispatcher {
@@ -186,10 +197,11 @@ classDiagram
 
     class ProgressPublisher {
         -SseEmitterRegistry registry
-        +void publishSnapshot(Long taskId)
-        +void publishProgress(Long taskId)
-        +void publishItem(Long taskId, GenTaskItem item)
-        +void publishDone(Long taskId)
+        +void onItemDone(GenTask task, GenTaskItem item, ItemOutcome outcome)
+        +void onItemSkipped(GenTask task, GenTaskItem item)
+        +void pushSnapshot(Long taskId)
+        +Map snapshotOf(Long taskId)
+        +void finish(GenTask task, TaskStatus terminal, String errorCode, String errorMsg)
     }
 
     class SseEmitterRegistry {
@@ -197,55 +209,88 @@ classDiagram
         +SseEmitter register(Long taskId)
         +void send(Long taskId, String event, Object payload)
         +void complete(Long taskId)
+        +void heartbeat()
     }
 
     class GenTask {
         +Long id
         +String taskNo
-        +GenTaskScene scene
-        +GenTaskStatus status
-        +int totalItems
-        +int doneItems
-        +int successItems
-        +int failedItems
-        +int progress
+        +String scene
+        +Long docId
+        +String status
+        +Integer totalItems
+        +Integer doneItems
+        +Integer successItems
+        +Integer failedItems
+        +Integer producedItems
+        +Integer progress
+        +String errorCode
+        +String errorMsg
         +LocalDateTime deadlineAt
+        +LocalDateTime startedAt
+        +LocalDateTime finishedAt
     }
 
     class GenTaskItem {
         +Long id
         +Long taskId
         +Long testPointId
-        +GenTaskItemStatus status
-        +int attempts
-        +int caseCount
+        +String unitRef
+        +String status
+        +Integer attempts
+        +Integer caseCount
+        +Integer degraded
         +String errorCode
-        +int promptTokens
-        +long costMicro
+        +String errorMsg
+        +Integer promptTokens
+        +Integer completionTokens
+        +Long costMicro
+        +Integer latencyMs
         +LocalDateTime nextRunAt
+        +String workerId
+    }
+
+    %% ===== item 处理器（按 scene 分派，新增场景只加实现不改分派）=====
+    class TaskItemHandler {
+        <<interface>>
+        +TaskScene scene()
+        +ItemOutcome execute(GenTask task, GenTaskItem item)
+    }
+
+    class CaseGenerateHandler {
+        +TaskScene scene()
+        +ItemOutcome execute(GenTask task, GenTaskItem item)
+    }
+
+    class TestPointExtractHandler {
+        +TaskScene scene()
+        +ItemOutcome execute(GenTask task, GenTaskItem item)
+    }
+
+    class TestCaseMapper {
+        <<mapper>>
+        +void upsertBatch(List~TestCase~ rows)
     }
 
     %% ===== 生成编排 =====
     class CaseGenerateOrchestrator {
-        -LlmProviderRouter router
-        -PromptTemplateService templates
-        -PromptRenderer renderer
-        -StructuredOutputParser parser
-        -RetryPolicy retryPolicy
+        -LoggingLlmProvider loggingLlmProvider
+        -PromptTemplateService promptTemplateService
+        -PromptRenderer promptRenderer
+        -StructuredOutputParser structuredOutputParser
         -DegradePolicy degradePolicy
-        +ItemResult generate(GenTaskItem item, TestPoint point)
-        -List~CaseDTO~ callAndParse(GenerationContext ctx)
-        -List~CaseDTO~ degradeLoose(String raw)
-    }
-
-    class RetryPolicy {
-        +int maxAttempts()
-        +long backoffMillis(int attempt)
-        +double temperatureFor(int attempt)
+        +GenerationResult generate(GenerationContext context)
     }
 
     class DegradePolicy {
-        +DegradeAction decide(int attempt, ParseFailure failure)
+        +Verdict decide(boolean localRepaired, boolean truncated, boolean responseDegraded, int repairRoundsUsed, int validItemCount)$
+    }
+
+    class DegradeLevel {
+        <<enumeration>>
+        NORMAL
+        REPAIRED
+        LENIENT
     }
 
     class GenerationContext {
@@ -259,15 +304,17 @@ classDiagram
 
     %% ===== 用例与评审 =====
     class CaseService {
-        +PageResult~TestCaseVO~ list(CaseQuery query)
+        +PageResult~TestCaseVO~ page(Long taskId, String status, String keyword, PageQuery query)
+        +TestCaseVO get(Long id)
         +TestCaseVO update(Long id, CaseUpdateReq req)
-        +int saveGenerated(Long taskItemId, List~CaseDTO~ dtos, GenerationContext ctx)
+        +TestCaseVO review(Long id, ReviewReq req)
+        +BatchReviewResult batchReview(BatchReviewReq req)
     }
 
     class CaseReviewService {
-        +TestCaseVO review(Long caseId, ReviewReq req)
-        +BatchResult batchReview(BatchReviewReq req)
-        -void record(CaseReview review)
+        +CaseReview apply(Long caseId, ReviewReq req)
+        +CaseReview edit(Long caseId, CaseUpdateReq req)
+        +BatchReviewResult batchReview(BatchReviewReq req)
     }
 
     class TestCase {
@@ -316,13 +363,12 @@ classDiagram
 
     %% ===== 执行结果 =====
     class ExecutionImportService {
-        +ImportResult importFile(MultipartFile file, String name)
-        -int mapToCases(Long runId)
+        +ExecutionImportResult importResult(Long taskId, String name, MultipartFile file)
     }
 
-    class FailureTriageService {
-        +Map~String,Integer~ triage(Long runId)
-        -String ruleBased(ExecutionResult r)
+    class ExecutionTriageService {
+        +ExecutionResultVO updateFailureCategory(Long resultId, String failureCategory)
+        +ExecutionRemapResult remap(Long runId)
     }
 
     class ResultParser {
@@ -372,6 +418,37 @@ classDiagram
         +String status
     }
 
+    %% ===== 执行结果写入与 JUnit 引用 =====
+    class ExecutionWriteService {
+        +ExecutionRun insertRun(String runNo, Long taskId, String name, String sourceType, ...)
+        +void saveResults(Long runId, List~ExecutionResult~ rows, ...)
+    }
+
+    class JunitRefLookup {
+        +Map~String,Long~ load(Long taskId)
+        +String refOf(String className)$
+    }
+
+    class FailureTriageRules {
+        +FailureCategoryCode decide(String failureType, String failureMessage, ...)$
+    }
+
+    class GenerationResult {
+        +int produced()
+        +boolean lenient()
+    }
+
+    %% ===== 启动护栏（生产凭据闸门 + 会话时区自检）=====
+    class ProdCredentialGuard {
+        <<EnvironmentPostProcessor>>
+        +void postProcessEnvironment(ConfigurableEnvironment env, SpringApplication app)
+    }
+
+    class TimezoneGuard {
+        <<ApplicationRunner>>
+        +void run(ApplicationArguments args)
+    }
+
     %% ===== 关系 =====
     LlmProvider <|.. MockLlmProvider
     LlmProvider <|.. OpenAiCompatibleProvider
@@ -393,11 +470,14 @@ classDiagram
     ParserRegistry o-- DocumentParser
     DocService --> ParserRegistry
 
-    TestPointExtractService --> LlmProviderRouter
+    TestPointExtractService --> LoggingLlmProvider
     TestPointExtractService --> PromptTemplateService
     TestPointExtractService --> StructuredOutputParser
     TestPointExtractService --> TestPointService
     TestPointService ..> TestPoint
+
+    %% ProdCredentialGuard 在 EnvironmentPostProcessor 阶段读 OS 环境变量与 -D 属性；
+    %% TimezoneGuard 用注入的 DataSource 断言 @@session.time_zone = +00:00（D-68 / D-16）
 
     GenTaskService ..> GenTask
     GenTaskService --> GenTaskItem
@@ -409,13 +489,18 @@ classDiagram
     ProgressPublisher --> SseEmitterRegistry
     GenTask "1" *-- "0..*" GenTaskItem : splits
 
-    CaseGenerateOrchestrator --> RetryPolicy
     CaseGenerateOrchestrator --> DegradePolicy
+    DegradePolicy ..> DegradeLevel
+    CaseGenerateOrchestrator ..> GenerationResult
     CaseGenerateOrchestrator ..> GenerationContext
-    CaseGenerateOrchestrator --> LlmProviderRouter
+    CaseGenerateOrchestrator --> LoggingLlmProvider
     CaseGenerateOrchestrator --> PromptRenderer
     CaseGenerateOrchestrator --> StructuredOutputParser
-    CaseGenerateOrchestrator --> CaseService
+    GenTaskWorker --> TaskItemHandler : 按 scene 分派
+    TaskItemHandler <|.. CaseGenerateHandler
+    TaskItemHandler <|.. TestPointExtractHandler
+    CaseGenerateHandler --> CaseGenerateOrchestrator
+    CaseGenerateHandler --> TestCaseMapper
 
     CaseService ..> TestCase
     CaseReviewService ..> CaseReview
@@ -427,8 +512,10 @@ classDiagram
     ExecutionImportService --> ResultParser
     ResultParser <|.. JUnitXmlParser
     ResultParser <|.. CsvResultParser
-    ExecutionImportService --> FailureTriageService
-    FailureTriageService ..> LlmProviderRouter : optional
+    ExecutionImportService --> ExecutionWriteService
+    ExecutionImportService --> JunitRefLookup
+    ExecutionTriageService --> ExecutionWriteService
+    ExecutionTriageService ..> FailureTriageRules
 
     MetricsService --> CostService
     CostService --> ModelPriceService

@@ -217,6 +217,7 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 |---|---|
 | [docs/01-architecture.md](docs/01-architecture.md) | 系统架构、17 张表 ER 设计、接口契约、指标口径、任务分解与验收标准、实施偏差记录 |
 | [docs/02-api.md](docs/02-api.md) | **接口契约（实现态）**：49 个端点的入参/出参/错误码、SSE 帧格式、枚举速查、前端调用纪律 |
+| [docs/03-runbook.md](docs/03-runbook.md) | **运行手册**：启动与自检、错误码处置表、故障排查、手工修数据的时区陷阱、只能跑真实 MySQL 的清单 |
 | [docs/06-incremental-prd-t09-t11.md](docs/06-incremental-prd-t09-t11.md) | 用例导出 + 指标看板的增量需求 |
 | [docs/07-incremental-design-t09-t11.md](docs/07-incremental-design-t09-t11.md) | 对应的增量设计（端点契约、零值分层、文件清单） |
 | [docs/JOURNAL.md](docs/JOURNAL.md) | 开发日志：每一步做了什么、为什么这么做、踩了什么坑 |

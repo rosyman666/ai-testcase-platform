@@ -113,9 +113,9 @@ export interface ExecutionStatusCountVO {
 /**
  * 失败分类分布的一项。
  *
- * **这是后端的真实聚合查询结果**（不是前端把明细数组自己 group by），
- * 只是归因能力（T10-3）还没交付，所以当前**正常返回空数组**——
- * 空数组 ≠ 出错，页面必须显示「尚未归因」而不是错误态。
+ * **这是后端的真实聚合查询结果**（不是前端把明细数组自己 group by）。
+ * 本批次没有任何已归因的失败行时返回空数组——**空数组 ≠ 出错**，
+ * 页面必须显示「尚未归因」而不是错误态。
  * 饼图/图例直接用这里的 `label`，已停用分类也会带 label，避免图上出现裸 code。
  */
 export interface ExecutionCategoryCountVO {
@@ -259,15 +259,12 @@ export interface ExecutionResultQuery {
 }
 
 /**
- * 人工纠正归因入参。对应下一批（T10-3）的 `PATCH /api/executions/results/{id}`
- * （docs/01 §4.2 #41）。
+ * 人工纠正归因入参。对应 `PATCH /api/executions/results/{id}`（docs/01 §4.2 #41），
+ * 由 `api/execution.ts#triageResult` 使用。
  *
  * ⚠️ **是 `PATCH`，路径到 `/results/{id}` 为止，没有 `/triage` 后缀**；
  * body **只有 `failureCategory`**（没有 `reasonText`），`triage_source` 由后端强制置
  * `MANUAL`——前端传了也不会生效，别顺手加回来。
- *
- * TODO(T10-3)：本批不做纠正 UI，类型先留在这里，等 T10-3 派活时直接接
- * `api/execution.ts`，避免下一批再改一次类型文件。
  */
 export interface TriageReq {
   /** 目标失败分类码（必填）。 */

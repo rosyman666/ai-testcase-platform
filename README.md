@@ -24,7 +24,7 @@
 
 ## 当前状态
 
-**T01 ~ T13 已完成并可端到端跑通**（离线 `mock` provider 下全链路无外部依赖）。T13 的单元、组件与两条集成测试均已交付；T14 待做。
+**T01 ~ T13 已完成并可端到端跑通**（离线 `mock` provider 下全链路无外部依赖）。T13 的单元、组件与两条集成测试均已交付；T14 进行中——第一批（生产配置、凭据闸门、一键脚本）已交付，demo 数据与运行手册待补。
 
 | 任务 | 内容 | 状态 |
 |---|---|---|
@@ -39,10 +39,10 @@
 | T10 | 执行结果导入与失败归因（批次 / 明细 / 人工纠正 / 重跑映射） | ✅ |
 | T11 | 指标与成本看板（5 个聚合端点 + 前端 4 个 Tab） | ✅ |
 | T12 | 前端集成与交互打磨（AppShell + 侧边导航 6 个入口 + 三态/错误/分页统一） | ✅ |
-| T13 | 测试体系（42 个后端测试类 / 358 例 + 18 个前端测试文件 / 148 例） | ✅ |
-| T14 | 演示数据、一键启动脚本 | ⬜ 待做 |
+| T13 | 测试体系（43 个后端测试类 / 363 例 + 18 个前端测试文件 / 148 例） | ✅ |
+| T14 | 演示数据、一键启动脚本、运行手册 | 🚧 第一批已交付（`application-prod.yml` + prod 凭据闸门 + `scripts/`），demo 数据与文档待补 |
 
-> T13 的两条集成测试已交付：`ApiSmokeTest`（全链路七步）与 `TimezoneTest`（真库时区回归），均为 MySQL-only，由环境变量 `IT_DB_PASSWORD` 开关控制，未设置时跳过并打 WARN（CI 友好）。文件名用 `*Test.java` 而非设计里的 `*IT.java`——当前构建只有 surefire、无 failsafe，`*IT.java` 不会被 `mvn test` 执行，会形成"文件在、测试没跑"的假绿（见 §11 D-67）。未闭合项仅剩 T14 的 demo 数据与一键启动脚本。
+> T13 的两条集成测试已交付：`ApiSmokeTest`（全链路七步）与 `TimezoneTest`（真库时区回归），均为 MySQL-only，由环境变量 `IT_DB_PASSWORD` 开关控制，未设置时跳过并打 WARN（CI 友好）。文件名用 `*Test.java` 而非设计里的 `*IT.java`——当前构建只有 surefire、无 failsafe，`*IT.java` 不会被 `mvn test` 执行，会形成"文件在、测试没跑"的假绿（见 §11 D-67）。未闭合项仅剩 T14 的 demo 数据与运行手册（一键脚本与 prod 配置已在第一批交付）。
 
 ## 已实现的关键设计
 
@@ -86,6 +86,7 @@ ai-testcase-platform/
 │   ├── 07-incremental-design-t09-t11.md
 │   ├── JOURNAL.md           开发日志：做了什么、为什么、踩了什么坑
 │   └── samples/             可直接上传的示例需求文档（用于验证全链路）
+├── scripts/                 一键脚本（bash / Git Bash）：初始化、重置、demo 数据
 ├── backend/                 Spring Boot 服务
 │   └── src/main/java/com/aittest/
 │       ├── aicore/          Provider 抽象、提示词渲染、结构化输出解析
@@ -118,7 +119,35 @@ ai-testcase-platform/
 | Node.js | 20+ |
 | MySQL | 8.0+（异步任务依赖 `FOR UPDATE SKIP LOCKED`，5.7 不可用） |
 
-### 四步跑通
+### 一键启动（推荐）
+
+脚本是 bash，Windows 上用 Git Bash 执行。
+
+```bash
+# 0. 准备配置（只需一次）：填 DB_PASSWORD；AI_API_KEY 可留空，mock 也能跑通全链路
+cp .env.example .env
+
+# 1. 建库 + 启动后端（Flyway 自动建表 → 等健康检查 → 打印入口）
+scripts/init-demo.sh
+
+# 2. 启动前端（另开一个终端）
+cd frontend && npm install && npm run dev
+```
+
+| 脚本 | 作用 | 危险度 |
+|---|---|---|
+| `scripts/init-demo.sh` | 建库（已存在则跳过）+ 启动后端 + 轮询 `/actuator/health`；检测到 `db/demo/*.sql` 与 `application-demo.yml` 时自动带上 demo profile | 只建不删 |
+| `scripts/reset-db.sh` | `DROP DATABASE` + 重建空库，要求手输库名确认；`--purge-files` 一并清空 `uploads/` 与 `exports/` | **破坏性** |
+
+```bash
+scripts/reset-db.sh                  # 交互确认（输入库名才继续）
+scripts/reset-db.sh --yes            # 跳过确认（演示前重置）
+APP_PORT=18080 scripts/init-demo.sh  # 换端口
+```
+
+> 换端口用 `APP_PORT` 而不是 `SERVER_PORT`：`pom.xml` 给 `mvn spring-boot:run` 锁了 `-Dserver.port=${app.port}`，系统属性优先级高于环境变量，`SERVER_PORT` 在这个入口下**不生效**（打包产物 `java -jar` 才用 `SERVER_PORT`）。
+
+### 手动四步（等价流程）
 
 ```bash
 # 1. 建库（只需一次）
@@ -139,6 +168,10 @@ cd frontend && npm install && npm run dev    # http://localhost:5173，/api 已�
 
 > **打包产物的启动方式**：`java -Dserver.port=8080 -jar backend/target/ai-testcase-platform.jar`。
 > 建议显式带 `-Dserver.port`——部分沙箱/IDE 会注入 `SERVER__PORT` 环境变量，Spring 的宽松绑定会把它映射成 `server.port` 且优先级高于配置文件，导致端口漂移、前端 proxy 失效。正常部署机无此变量，可用 `SERVER_PORT` 控制。
+>
+> **生产部署用 `prod` profile**：`SPRING_PROFILES_ACTIVE=prod DB_PASSWORD=… AUTH_TOKEN_SECRET=… java -jar backend/target/ai-testcase-platform.jar`。
+> prod 的凭据**只认部署环境注入的环境变量或 `-D` 系统属性**，不读工作目录的 `.env`（那是本地开发用的，已被 gitignore，部署机上不该存在）。缺任一项直接启动失败并点名缺的是哪个。
+> 这条判据不能只靠「`${DB_PASSWORD}` 不给默认值」：`application.yml` 里有 `spring.config.import: optional:file:./.env`，`.env` 一旦存在占位符就解析成功了——实测「清掉环境变量再用 prod 启动」照样能起来，所以另加了 `ProdCredentialGuard`（见 §11 D-68）。
 
 ### 用示例文档验证全链路
 

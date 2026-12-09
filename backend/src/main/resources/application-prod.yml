@@ -1,0 +1,73 @@
+# =============================================================================
+# 生产 / 演示部署 profile
+#
+# 与 dev 的三处刻意差异（不是为了"看起来专业"，每一条都对应一种线上事故）：
+#   ① 凭据只认部署环境：DB_PASSWORD / AUTH_TOKEN_SECRET 一律不给默认值。
+#      空密码连库、启动时现生成一次性密钥，这两件事在 dev 里是"克隆即跑"的便利，
+#      在 prod 里是"没人发现配错了，直到重启把所有人踢下线"。
+#   ② Flyway 只许前进：clean 永久禁用、validate 必开、不允许乱序补脚本。
+#   ③ 日志与端点收窄：root 降到 WARN 压掉框架噪音，但 com.aittest 保持 INFO。
+#      **不得再把 com.aittest 往上压**：TimezoneGuard 的 [TZ-GUARD] 与启动期
+#      业务证据都靠这一档，压到 ERROR 会让"时区整体偏移 8 小时"这种最该被看见的
+#      告警一起消失（T13 的时区回归也依赖这个可 grep 的契约）。
+#
+# 启动示例：
+#   SPRING_PROFILES_ACTIVE=prod \
+#   DB_PASSWORD=****** AUTH_TOKEN_SECRET=****** \
+#   java -jar backend/target/ai-testcase-platform-1.0.0.jar
+# =============================================================================
+spring:
+  datasource:
+    username: ${DB_USERNAME:root}
+    # 不写默认值：占位符解析不到即启动失败，这是刻意的
+    password: ${DB_PASSWORD}
+    hikari:
+      pool-name: AiTestHikariPool
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:5}
+      connection-timeout: 10000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+      # 借出 10 分钟仍未归还就 WARN：连接泄漏在生产表现为"跑几天后池子耗尽"，
+      # 只在那一刻报错已经太晚，泄漏日志要能提前出现在 grep 里
+      leak-detection-threshold: 600000
+  flyway:
+    clean-disabled: true
+    clean-on-validation-error: false
+    out-of-order: false
+    validate-on-migrate: true
+    # 生产库的迁移历史必须与代码一致：脚本被人手改过就红，而不是"跳过继续跑"
+    ignore-migration-patterns: ""
+
+# ---------------------------------------------------------------------------
+# 鉴权：密钥必须由部署环境注入
+#   留空会让 TokenService 在启动期生成一次性随机密钥——重启即全员登出，
+#   多实例部署时各实例互不认账。这是 prod 最不能接受的"静默降级"。
+# ---------------------------------------------------------------------------
+auth:
+  token:
+    secret: ${AUTH_TOKEN_SECRET}
+
+# ---------------------------------------------------------------------------
+# 可观测：只暴露健康检查与版本信息
+#   env / beans / flyway 明细会泄漏连接串、Bean 依赖与库版本，不对公网开放。
+# ---------------------------------------------------------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+# ---------------------------------------------------------------------------
+# 日志
+# ---------------------------------------------------------------------------
+logging:
+  level:
+    root: WARN
+    # 见文件头 ③：这一档是 [TZ-GUARD] 与业务启动证据的唯一来源，不要往上压
+    com.aittest: INFO
+    org.flywaydb: INFO
+    com.zaxxer.hikari: WARN

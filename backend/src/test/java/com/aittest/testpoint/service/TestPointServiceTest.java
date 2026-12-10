@@ -1,6 +1,7 @@
 package com.aittest.testpoint.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 
 /**
  * 测试点去重与状态流转的回归测试（验收 ④）。
@@ -40,6 +43,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
  * <p><b>本类要挡住的具体事故</b>：重复抽取导致数量翻倍、人工修订被模型覆盖、
  * 人停用的点被 AI 复活、模型抽风漏抽一条导致该点永久消失。四个都不会抛异常，
  * 只会让评审页上的数字和内容悄悄变。</p>
+ *
+ * <p><b>还有第五个，同样不抛异常</b>：多单元并行抽取时，后到的单元会撞上唯一索引
+ * {@code uk_test_point_doc_hash}（它的 {@code selectByDocId} 看不到别的单元<b>尚未提交</b>的插入）。
+ * 若整单元回滚，该接口抽出的测试点<b>一条都不落库</b>，而任务仍报成功，
+ * 表现只是"抽取数偏小、指标分母偏小"，排障时看不到一行报错。
+ * 本类末尾三条「撞键」用例就是这段 catch 的边界锁：<b>只跳过该条（其余 draft 照常落库）、
+ * 撞键的 hash 仍留在 {@code keptHashes}（否则收尾时会把并发单元刚写入的点误标 {@code SUPERSEDED}）、
+ * 其它完整性错误必须原样抛出（否则字段超长这类真 bug 会被永久藏起来）</b>。</p>
  *
  * <p><b>两阶段 API 是端到端验收抓出来的真设计错误</b>（见 §11.1 D-26）：
  * {@code mergeExtraction} 按<b>单元</b>做去重合并，{@code supersedeMissing} 按<b>整篇文档</b>
@@ -60,6 +71,15 @@ class TestPointServiceTest {
 
     /** 提示词版本。 */
     private static final String PROMPT_VERSION = "testpoint_extract.v1";
+
+    /**
+     * 「撞键」用例里那条被并发单元抢先写进去的 draft 标题。
+     *
+     * <p>用它把后到者从同单元其它 draft 里区分出来：只有这一条会让 {@code insert} 抛
+     * {@link DuplicateKeyException}，其余照常返回 —— 这样"撞键之后是否继续处理剩余 draft"
+     * 才能被观测到（一撞就 {@code break} 时，后面的 draft 连 {@code insert} 都不会调）。</p>
+     */
+    private static final String COLLIDING_TITLE = "创建用户";
 
     @Mock
     private TestPointMapper mapper;
@@ -111,6 +131,18 @@ class TestPointServiceTest {
      */
     private TestPointDraft draft(String title, String category) {
         return new TestPointDraft(title, category, "MEDIUM", "模型写的描述", REF);
+    }
+
+    /**
+     * 构造一条 MySQL 1062 撞键异常（Spring 把 1062 归一成 {@link DuplicateKeyException}，
+     * 原始文案原样保留在 message 里）。
+     *
+     * @param hash 撞上的去重键
+     * @return 异常
+     */
+    private static DuplicateKeyException duplicateKey(String hash) {
+        return new DuplicateKeyException(
+                "Duplicate entry '" + hash + "' for key 'test_point.uk_test_point_doc_hash'");
     }
 
     @Test
@@ -278,6 +310,89 @@ class TestPointServiceTest {
         assertThat(superseded).isEqualTo(1);
         assertThat(keptByUnit1.getStatus()).isEqualTo(TestPointStatus.ACTIVE.code());
         assertThat(vanished.getStatus()).isEqualTo(TestPointStatus.SUPERSEDED.code());
+    }
+
+    // ------------------------------------------------------------------
+    // 并发单元撞唯一键 uk_test_point_doc_hash（mergeExtraction 的 catch 分支）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("撞键只跳过该条：其余 draft 照常落库，方法不抛异常（一撞就跳出循环时这条红）")
+    void skipsOnlyCollidingDraftAndInsertsRest() {
+        when(mapper.selectByDocId(DOC)).thenReturn(new ArrayList<>());
+        // 模拟后到者的处境：本事务的 selectByDocId 看不到别的单元未提交的行，插入时才撞上唯一索引。
+        // 只让 COLLIDING_TITLE 这一条抛，其余照常返回 —— 撞键前后都要有 draft，才看得出有没有跳出循环。
+        when(mapper.insert(any(TestPoint.class))).thenAnswer(invocation -> {
+            TestPoint entity = invocation.getArgument(0);
+            if (COLLIDING_TITLE.equals(entity.getTitle())) {
+                throw duplicateKey(entity.getContentHash());
+            }
+            return 1;
+        });
+
+        TestPointService.MergeOutcome merged = service.mergeExtraction(DOC,
+                List.of(draft(COLLIDING_TITLE, "FUNCTIONAL"),
+                        draft("name 超长报错", "BOUNDARY"),
+                        draft("重复提交订单", "EXCEPTION")),
+                1L, null, REF, PROMPT_VERSION);
+
+        // 撞键那条不算新增：3 条 draft、1 条撞键 → 2 条落库
+        assertThat(merged.inserted()).isEqualTo(2);
+        // 承重断言：撞键之后循环必须继续。只用 inserted=2 不够 —— 若 catch 里 break，
+        // 撞键那条排在最前时 inserted 同样是 1，要靠"至少调了 3 次 insert"才分得清
+        ArgumentCaptor<TestPoint> captor = ArgumentCaptor.forClass(TestPoint.class);
+        verify(mapper, times(3)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(TestPoint::getTitle)
+                .containsExactly(COLLIDING_TITLE, "name 超长报错", "重复提交订单");
+        verify(mapper, never()).updateById(any(TestPoint.class));
+    }
+
+    @Test
+    @DisplayName("撞键时 hash 必须留在 keptHashes：否则收尾会把并发单元刚写入的点误标 SUPERSEDED")
+    void keepsCollidingHashInKeptHashes() {
+        // 并发单元先写入的那一行。两个视图分别对应两个时刻：
+        // 第一次是 mergeExtraction 开盘时的快照（看不到对方未提交的插入），
+        // 第二次是文档收尾时 supersedeMissing 的快照（那时对方的行已提交、已经可见）。
+        TestPoint writtenByOtherUnit = row(COLLIDING_TITLE, "FUNCTIONAL", TestPointStatus.ACTIVE.code());
+        when(mapper.selectByDocId(DOC)).thenReturn(new ArrayList<>(), List.of(writtenByOtherUnit));
+        when(mapper.insert(any(TestPoint.class)))
+                .thenThrow(duplicateKey(TestPointHasher.hashOf(DOC, COLLIDING_TITLE, "FUNCTIONAL")));
+
+        TestPointService.MergeOutcome merged = service.mergeExtraction(DOC,
+                List.of(draft(COLLIDING_TITLE, "FUNCTIONAL")), 1L, null, REF, PROMPT_VERSION);
+
+        assertThat(merged.inserted()).isZero();
+        String collidingHash = TestPointHasher.hashOf(DOC, COLLIDING_TITLE, "FUNCTIONAL");
+        // 本类最该锁的一条：seen.add(hash) 在插入之前执行，catch 里刻意不移除
+        assertThat(merged.keptHashes())
+                .as("撞键的 hash 是 supersedeMissing 的输入，少一个就会把这一点判成「本轮没再产出」")
+                .contains(collidingHash);
+
+        // 联动断言：把这次返回的 keptHashes 直接喂给文档级取代判定，
+        // 证明"撞键"没有被误当成"本轮没抽到"。若 catch 里顺手 seen.remove(hash)，
+        // 下面两条会同时红 —— 事故从「少插一条」恶化成「把已有的点标掉」
+        int superseded = service.supersedeMissing(DOC, merged.keptHashes());
+
+        assertThat(superseded).isZero();
+        assertThat(writtenByOtherUnit.getStatus()).isEqualTo(TestPointStatus.ACTIVE.code());
+        verify(mapper, never()).updateById(any(TestPoint.class));
+    }
+
+    @Test
+    @DisplayName("只捕唯一键冲突：字段超长等其它完整性错误必须原样抛出（吞掉就等于把真 bug 藏起来）")
+    void rethrowsOtherIntegrityViolations() {
+        when(mapper.selectByDocId(DOC)).thenReturn(new ArrayList<>());
+        when(mapper.insert(any(TestPoint.class)))
+                .thenThrow(new DataIntegrityViolationException("Data too long for column 'title' at row 1"));
+
+        // 注意继承方向：DuplicateKeyException 是 DataIntegrityViolationException 的**子类**，
+        // 所以"窄的 catch"必然漏过父类异常。反过来说，谁把 catch 放宽到父类（想多兜一点），
+        // 这条就会红 —— 那正是字段超长、非空约束这类真 bug 被永久咽下去的时刻
+        assertThatThrownBy(() -> service.mergeExtraction(DOC,
+                List.of(draft(COLLIDING_TITLE, "FUNCTIONAL")), 1L, null, REF, PROMPT_VERSION))
+                .isExactlyInstanceOf(DataIntegrityViolationException.class)
+                .isNotInstanceOf(DuplicateKeyException.class)
+                .hasMessageContaining("Data too long");
     }
 
     // ------------------------------------------------------------------

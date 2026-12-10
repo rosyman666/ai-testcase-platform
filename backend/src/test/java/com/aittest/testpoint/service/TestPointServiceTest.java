@@ -336,10 +336,13 @@ class TestPointServiceTest {
                         draft("重复提交订单", "EXCEPTION")),
                 1L, null, REF, PROMPT_VERSION);
 
-        // 撞键那条不算新增：3 条 draft、1 条撞键 → 2 条落库
+        // 撞键那条不算新增：3 条 draft、1 条撞键 → 2 条落库。
+        // 这条断言挡的是「循环被中断」：inserted++ 在 insert 成功返回之后才执行，
+        // 撞键那条是抛异常离开的、从不计数，所以 catch 里改写 break/return 时这里是 0，不是 1 或 2
         assertThat(merged.inserted()).isEqualTo(2);
-        // 承重断言：撞键之后循环必须继续。只用 inserted=2 不够 —— 若 catch 里 break，
-        // 撞键那条排在最前时 inserted 同样是 1，要靠"至少调了 3 次 insert"才分得清
+        // 下面这条挡的是另外两件事，与上面那条分工不同、不能互相替代：
+        // · 「撞键后把剩余 draft 静默跳过、但仍能凑出 inserted=2」（凑数能骗过 inserted，骗不过调用次数与标题序列）
+        // · 「顺序被重排」：将来若改成"先筛一批再批量插"，只要漏掉撞键条之后的那两条，containsExactly 立刻红
         ArgumentCaptor<TestPoint> captor = ArgumentCaptor.forClass(TestPoint.class);
         verify(mapper, times(3)).insert(captor.capture());
         assertThat(captor.getAllValues()).extracting(TestPoint::getTitle)

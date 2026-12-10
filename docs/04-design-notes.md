@@ -443,3 +443,22 @@ acceptRate    = accepted / reviewedCount
   取舍：双口径要解释；EDITED 进分子但单列编辑率；成本不在读取侧现算
   量化：acceptRate 0.727 vs strictAcceptRate 0.545；unitCost ≈ ¥0.0034/条；p50 4380ms
 ```
+
+---
+
+## 7. 偏差登记：`D-71`
+
+编号沿用 `docs/01-architecture.md` §11.1 的 `D-xx` 序列（该表当前登记到 `D-70`），格式照该表的六列。**登记在此处的理由**：这条偏差改写的不是"一条记录插不插得进"，而是本文件 §2「测试点身份由 `content_hash` 决定」这条结论的边界——两个不同接口的同名同分类点会被判成同一个点。
+
+| 编号 | 涉及文件 | 现状 | 处置 | 取舍与理由 | 验证 |
+|---|---|---|---|---|---|
+| **D-71** | `backend/src/main/java/com/aittest/testpoint/service/TestPointService.java`（`mergeExtraction`）<br/>`backend/src/main/java/com/aittest/testpoint/domain/TestPointHasher.java`<br/>`backend/src/main/resources/db/migration/V1__schema.sql:125`（`uk_test_point_doc_hash`） | `content_hash = sha256(docId \0 title \0 category)`，唯一键 `uk_test_point_doc_hash (doc_id, content_hash)`，**不含 `source_ref` / `description`** | **已止血（`9dff5ce`）**：并发撞键不再整单元回滚，改为只跳过该条、继续处理剩余 draft | 改哈希组成要配 Flyway 迁移 + 重建唯一索引 + 全量数据回填，属**产品口径变更**而非缺陷修复；给 mock 标题加接口标识绕开碰撞，只会让测试看不见这个缺陷 | 止血由确定性 A/B 探针（真 MySQL 未提交插入 → 行锁 → `commit()` → 真 1062）验证；**语义修复未做、未验证** |
+
+**测试点 `content_hash` 不含 `source_ref`，不同接口抽出的同名同分类测试点会被判成同一个点。**
+
+- **现状**：`content_hash = sha256(docId \0 title \0 category)`，唯一键 `uk_test_point_doc_hash (doc_id, content_hash)`。真实模型输出里"参数校验失败""创建成功"这类同名同分类标题极常见，跨接口碰撞不是理论问题。
+- **已止血（`9dff5ce`）**：并发撞键不再整单元回滚，改为跳过该条继续。
+- **仍未解决的语义问题**：撞键时该行的归属由**先提交的单元**决定，后到单元对同一逻辑点的描述不会覆盖它；也就是说"两个接口的同名点该不该合并"这个产品决定还没做。
+- **为什么本轮不做**：改 `content_hash` 组成要配 Flyway 迁移 + 重建唯一索引 + 全量数据回填，属于产品口径变更而非缺陷修复；且给 mock 标题加接口标识绕开碰撞会让测试看不见这个缺陷。
+- **触发条件**：当真实模型开始产出跨接口同名同分类的测试点、且抽取数明显偏小时，这条就要升级为待办。
+

@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -314,6 +315,22 @@ public class TestPointService {
      * "哪条算数"必须是确定的，按返回顺序取首条即可；若改成"取最长的描述"，
      * 模型措辞的随机性会让落库结果也随机，回归测试无法稳定复现。</p>
      *
+     * <p><b>并发单元之间用唯一键兜底，撞键即视为已存在，只跳过该条不影响同单元其余点</b>：
+     * 抽点是多单元并行执行的，每个单元各自一个事务，各自的 {@code selectByDocId} 看不到别的单元
+     * <b>尚未提交</b>的插入，于是后到者只能在 {@code insert} 时才撞上唯一索引
+     * {@code uk_test_point_doc_hash}（MySQL 1062）。{@code content_hash} 本来就是去重键，
+     * 撞键的语义恰好是"这个点已经有了"，因此捕获 {@link DuplicateKeyException} 后仅跳过这一条
+     * 并继续处理剩余 draft。若不捕获，异常会冒出事务边界把<b>整个单元</b>回滚——
+     * 表现是该接口抽出的测试点一条都不落库，而任务仍报 {@code SUCCESS}，只留一行 WARN，
+     * 属于静默的覆盖度损失（抽取数偏小、指标分母偏小、排障时看不到报错）。</p>
+     *
+     * <p><b>只捕唯一键冲突</b>：其它完整性错误（字段超长、非空约束等）必须继续抛出，
+     * 那些是真 bug，吞掉它们等于把问题藏起来。同时 {@code seen.add(hash)} 在插入之前就已执行，
+     * 撞键时该 hash <b>仍留在 {@code seen} 里</b>——{@link MergeOutcome#keptHashes()} 靠它汇总，
+     * 而 {@link #supersedeMissing(Long, Set)} 用"本轮的 keptHashes"决定哪些点置
+     * {@code SUPERSEDED}。若撞键时把 hash 从 {@code seen} 移除，这个点会在文档收尾时被误判成
+     * "本轮没再产出"而被标掉，比原来的问题更糟。</p>
+     *
      * @param docId        所属文档
      * @param drafts       模型抽出的点（去重前）
      * @param operationId  来源接口（纯文本为 {@code null}）
@@ -348,9 +365,20 @@ public class TestPointService {
                 }
                 continue;
             }
-            testPointMapper.insert(toEntity(docId, draft, operationId, sectionId, sourceRef,
-                    promptVersion, hash));
-            inserted++;
+            try {
+                testPointMapper.insert(toEntity(docId, draft, operationId, sectionId, sourceRef,
+                        promptVersion, hash));
+                inserted++;
+            } catch (DuplicateKeyException ex) {
+                // 并发单元：本事务的 selectByDocId 看不到别的单元未提交的行，插入时才撞上
+                // uk_test_point_doc_hash。content_hash 本来就是去重键，撞键的语义是"这个点已经有了"，
+                // 不该让整个单元的落点全丢。仅跳过这一条，继续处理剩余 draft。
+                // 注意：hash 已在插入前加入 seen，此处刻意不移除——keptHashes 靠它汇总，
+                // 移除会让该点在 supersedeMissing 中被误判成"本轮没再产出"。
+                log.info("[TESTPOINT] 撞键跳过（并发单元已写入同一点）docId={} sourceRef={} hash={}",
+                        docId, sourceRef, hash.substring(0, 8));
+                log.debug("[TESTPOINT] 撞键原始异常 hash={} msg={}", hash.substring(0, 8), ex.getMessage());
+            }
         }
 
         log.info("[TESTPOINT] 单元落库 docId={} sourceRef={} 模型返回={} 新增={}",

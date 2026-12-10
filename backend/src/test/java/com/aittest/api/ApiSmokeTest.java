@@ -280,17 +280,27 @@ class ApiSmokeTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0)).andReturn();
         JsonNode overview = body(metrics).path("data");
         assertThat(overview.isObject()).as("指标 overview 应返回对象").isTrue();
-        // 关键数值：生成 9 条（含 DRAFT）、只评审 1 条、采纳 1 条；
-        // 采纳率分母 = 已评审数（不含 DRAFT），因此 1/1 = 1.0。
-        // 若有人把口径改成"分母含 DRAFT"，这里会变成 1/9 而立刻红。
-        assertThat(overview.path("generatedCount").asLong()).as("生成用例数").isEqualTo(9L);
-        assertThat(overview.path("reviewedCount").asLong()).as("已评审数").isEqualTo(1L);
-        assertThat(overview.path("acceptedCount").asLong()).as("采纳数").isEqualTo(1L);
-        assertThat(overview.path("acceptRate").asDouble()).as("采纳率=1/1").isEqualTo(1.0);
+
+        long generated = overview.path("generatedCount").asLong();
+        long reviewed = overview.path("reviewedCount").asLong();
+        long draft = overview.path("draftCount").asLong();
+        long acceptedCount = overview.path("acceptedCount").asLong();
+
+        // 断言锁"口径"而不是锁"条数"：
+        // 生成条数由 mock 对 prompt 文本的哈希决定（MockLlmProvider:140，
+        // count = 1 + Math.floorMod(hash.hashCode(), 3)），钉死它等于把哈希函数的输出当契约——
+        // prompt 里任何一处归属变化（description / source_ref 随并发竞争结果漂移）都会让它 9/10 抖动。
+        // 真正要锁的是 §8.3 的口径：采纳率分母 = 已评审数，**不含 DRAFT**。
+        assertThat(generated).as("mock 每个测试点至少产出一条").isGreaterThanOrEqualTo(5L);
+        assertThat(draft + reviewed).as("每条用例要么待评审要么已评审，不重不漏").isEqualTo(generated);
+        assertThat(draft).as("本链路只评审了 1 条，其余仍在待评审").isEqualTo(generated - 1);
+        assertThat(reviewed).as("已评审数").isEqualTo(1L);
+        assertThat(acceptedCount).as("采纳数").isEqualTo(1L);
+        assertThat(overview.path("acceptRate").asDouble())
+                .as("采纳率=1/1，若分母改成含 DRAFT 会立刻变成 1/N").isEqualTo(1.0);
         assertThat(overview.path("hasReviewData").asBoolean()).as("有评审数据").isTrue();
-        log.warn("[SMOKE-IT] ⑦ 指标 generated={} reviewed={} accepted={} acceptRate={}",
-                overview.path("generatedCount").asLong(), overview.path("reviewedCount").asLong(),
-                overview.path("acceptedCount").asLong(), overview.path("acceptRate").asDouble());
+        log.warn("[SMOKE-IT] ⑦ 指标 generated={} reviewed={} draft={} accepted={} acceptRate={}",
+                generated, reviewed, draft, acceptedCount, overview.path("acceptRate").asDouble());
 
         log.warn("[SMOKE-IT] 全链路 7 步全部通过");
     }

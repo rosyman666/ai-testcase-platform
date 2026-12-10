@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.ActiveProfiles;
 
 /**
@@ -51,6 +52,12 @@ import org.springframework.test.context.ActiveProfiles;
  *   <li>{@code onlyFailed=false} 才连 {@code SKIPPED} 一起重投，且 {@code failed_items}
  *       只扣 FAILED 那部分。</li>
  * </ol>
+ *
+ * <p><b>本类验的是 {@code retry()} 落库写了什么（SQL 级契约），不是"重投后调度器会不会接手"</b>：
+ * 后者属于端到端链路，由 {@code ApiSmokeTest} 覆盖。正因为如此，本类把
+ * {@code GenTaskDispatcher} 换成 mock（见字段注释）——真调度器每 500ms 会把刚写回
+ * {@code PENDING} 的子项认领成 {@code RUNNING}，那些 {@code isEqualTo("PENDING")} /
+ * {@code isZero()} 断言就变成在赌"读的那一刻没有别人写"。这条 mock <b>不能删</b>。</p>
  *
  * <p><b>数据隔离</b>：所有行按 {@code taskNo} 前缀 {@code T-RETRY-} 造，{@link #cleanUp()}
  * 按 taskId 级联删除自己造的行（先子表后主表，不关外键检查）。</p>
@@ -92,6 +99,35 @@ class TaskRetryMysqlTest {
 
     @Autowired
     private DataSource dataSource;
+
+    /**
+     * 把调度器换成 mock —— <b>这一行不能删</b>，删了本类会变回竞态。
+     *
+     * <p><b>为什么</b>：{@code GenTaskDispatcher} 带 {@code @Scheduled(fixedDelay = 500)}，
+     * 每 500ms 认领 `status='PENDING' AND next_run_at <= now` 的子项。{@code @SpringBootTest}
+     * 的上下文里它是活的；{@code retry()} 把子项写回 {@code PENDING} 并提交返回之后，
+     * 到本类 {@code selectById} 断言之间的几毫秒里，调度器可能已经把它们认领成
+     * {@code RUNNING}（并写 {@code worker_id}/{@code started_at}），CI 上稳定复现为
+     * {@code expected: "PENDING" but was: "RUNNING"}。</p>
+     *
+     * <p><b>这改了"别的线程"写进库的值</b>，所以那些断言测的其实是"读的那一刻世界里
+     * 没有别人"—— 一个测试不该依赖别的线程的时序。把 bean 换成 mock 之后，
+     * {@code ScheduledAnnotationBeanPostProcessor} 扫到的目标类是 Mockito 生成的子类，
+     * 它的 {@code poll()} 是<b>不带注解的覆写方法</b>（{@code @Scheduled} 不被覆写继承），
+     * 于是这个定时任务根本不会被注册。</p>
+     *
+     * <p><b>为什么不是"更真实地让调度器跑"</b>：本类要验的是 {@code retry()} 落库<b>写了什么</b>
+     * （SQL 级契约：{@code attempts} 归零、{@code deadline_at} 重置、成本不清零）。
+     * "重投后调度器会不会接手、接手后能不能跑完"是端到端行为，由 {@code ApiSmokeTest}
+     * 用真调度器覆盖。<b>两层各管一件事</b>——为了"更真实"留活调度器，只会让 SQL 契约
+     * 的断言变成概率题；反过来给生产代码加 {@code enabled} 开关，则是让产品为测试让步。</p>
+     *
+     * <p><b>也不要改成放宽断言</b>（{@code isIn(...)} / {@code isNotNull()}）：
+     * 那等于承认"这条子项可能已经是 RUNNING"，而重投的契约就是"写回 PENDING 等认领"——
+     * 放宽之后，{@code status} 写错成 {@code RUNNING} 这种真 bug 就再也测不出来了。</p>
+     */
+    @MockBean
+    private GenTaskDispatcher dispatcher;
 
     /** 本次造出的 taskId，供 {@link #cleanUp()} 精确清理。 */
     private static final List<Long> CREATED_TASK_IDS = new ArrayList<>();

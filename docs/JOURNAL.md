@@ -607,7 +607,7 @@ data:{"code":40101,"message":"缺少 token，无法订阅任务进度","data":nu
 - **分母 0 不能渲染成 0%**：「人还没评审」被渲染成「采纳率 0%」会被读成「模型全错了」，与 §8.3「未评审不代表模型失败」的立场直接相反——口径正确但表达误导，且不报错。前端改为置 `hasReviewData=false`、显示「暂无评审数据」。
 
 ### 验收事实（2026-11-13）
-- **黑盒**：`t09t11.py`（仓库外，1945 行）→ **200 PASS / 0 FAIL / 0 WARN / 0 INCONCLUSIVE，exit 0，VERDICT PASS**（mock provider）。此前汇报的 192 已作废。
+- **黑盒**：`t09t11.py`（仓库外，1945 行）→ **200 PASS / 0 FAIL / 0 WARN / 0 INCONCLUSIVE，exit 0，VERDICT PASS**（mock provider）。此前记录的 192 已作废。
 - **后端单测**：**265 / 0 fail / 0 error / 7 skipped**（7 skip 是 `IdGenSeedingTest` 需真库口令）。
 - **前端**：5 files / 57 tests 全绿、`tsc --noEmit` 0 错、`vite build` 通过（`charts` chunk 403.87 kB / gzip 110.68 kB、`OverviewDashboard` 10.62 kB）。
 - **范围边界**：`#48` 未交付（待 T10）；`§6 T11` 依赖列保持 `T07, T08, T10` **不变**（那是设计依赖，不是缺陷）。

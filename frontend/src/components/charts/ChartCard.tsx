@@ -5,7 +5,7 @@
  * 就会把 recharts 拖进首屏 chunk，4 个 Tab 全部变重。`AcceptanceChart` / `CostChart`
  * 各自 import，由 `vite.config.ts` 的 `charts` manualChunks 单独切块。
  * 这是对 docs/07 §2.4「recharts 在 ChartCard 首次 import」一行措辞的收窄
- * （team-lead 批次 2 明确授权，待 T05 登记偏差）。</p>
+ * （见偏差登记 D-53）。</p>
  */
 
 import Box from '@mui/material/Box';

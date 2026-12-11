@@ -45,7 +45,7 @@
 
 ## 当前状态
 
-**T01 ~ T13 已完成并可端到端跑通**（离线 `mock` provider 下全链路无外部依赖）。T13 的单元、组件与两条集成测试均已交付；T14 进行中——第一批（生产配置、凭据闸门、一键脚本）已交付，demo 数据与运行手册待补。
+**T01 ~ T14 已全部交付，可端到端跑通**（离线 `mock` provider 下全链路无外部依赖，不需要 API Key）。测试体系含 47 个后端测试类、20 个前端测试文件，其中两条 MySQL-only 集成测试分别覆盖全链路七步与数据库会话时区回归；CI 在 MySQL 8 容器上以空库建 schema 后跑全量，前后端两个 job 均为绿。
 
 | 任务 | 内容 | 状态 |
 |---|---|---|
@@ -60,10 +60,10 @@
 | T10 | 执行结果导入与失败归因（批次 / 明细 / 人工纠正 / 重跑映射） | ✅ |
 | T11 | 指标与成本看板（5 个聚合端点 + 前端 4 个 Tab） | ✅ |
 | T12 | 前端集成与交互打磨（AppShell + 侧边导航 6 个入口 + 三态/错误/分页统一） | ✅ |
-| T13 | 测试体系（43 个后端测试类 / 363 例 + 18 个前端测试文件 / 148 例） | ✅ |
-| T14 | 演示数据、一键启动脚本、运行手册 | 🚧 第一批已交付（`application-prod.yml` + prod 凭据闸门 + `scripts/`），demo 数据与文档待补 |
+| T13 | 测试体系（47 个后端测试类 / 397 例 + 20 个前端测试文件 / 169 例） | ✅ |
+| T14 | 演示数据、一键启动脚本、运行手册、设计说明与架构图 | ✅ 已交付（`db/demo/V100__demo_data.sql`、`scripts/{init-demo.sh,reset-db.sh}`、`docs/{02-api,03-runbook,04-design-notes}.md`、三张 mermaid 图、`application-prod.yml` 与 prod 凭据闸门） |
 
-> T13 的两条集成测试已交付：`ApiSmokeTest`（全链路七步）与 `TimezoneTest`（真库时区回归），均为 MySQL-only，由环境变量 `IT_DB_PASSWORD` 开关控制，未设置时跳过并打 WARN（CI 友好）。文件名用 `*Test.java` 而非设计里的 `*IT.java`——当前构建只有 surefire、无 failsafe，`*IT.java` 不会被 `mvn test` 执行，会形成"文件在、测试没跑"的假绿（见 §11 D-67）。未闭合项仅剩 T14 的 demo 数据与运行手册（一键脚本与 prod 配置已在第一批交付）。
+> T13 的两条集成测试已交付：`ApiSmokeTest`（全链路七步）与 `TimezoneTest`（真库时区回归），均为 MySQL-only，由环境变量 `IT_DB_PASSWORD` 开关控制，未设置时跳过并打 WARN（CI 友好）。文件名用 `*Test.java` 而非设计里的 `*IT.java`——当前构建只有 surefire、无 failsafe，`*IT.java` 不会被 `mvn test` 执行，会形成"文件在、测试没跑"的假绿（见 §11 D-67）。未闭合项见 `CHANGELOG.md` 的 `### Known Issues`：`D-33`（`Clock` 注入的独立复验待补）与 `D-36`（`test_point` 插入的并发死锁，观测项，已被 item 级重试吸收）。
 
 ## 已实现的关键设计
 
